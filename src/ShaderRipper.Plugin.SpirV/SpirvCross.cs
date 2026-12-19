@@ -225,6 +225,10 @@ namespace ShaderRipper.Plugin.SpirV
             if (api.CompilerCreateCompilerOptions(compiler, &options) != Result.Success) return;
             api.CompilerOptionsSetUint(options, CompilerOption.HlslShaderModel, 50);
             api.CompilerOptionsSetBool(options, CompilerOption.HlslPointSizeCompat, 1);
+            // Unity handles the render target convention. Keep authored
+            // negations intact and ask the backend not to add another one.
+            if (api.CompilerOptionsSetBool(options, CompilerOption.FlipVertexY, 0) != Result.Success)
+                throw new InvalidOperationException("SPIRV-Cross could not disable the automatic Y flip.");
             api.CompilerInstallCompilerOptions(compiler, options);
         }
 

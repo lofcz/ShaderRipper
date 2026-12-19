@@ -28,9 +28,11 @@ internal sealed class SpirvHlsl(HlslTree.Document doc, bool vertex)
         stage.BindGlobals(textures, buffers);
         stage.Interface(Input, vertex ? attributes : interpolators);
         stage.Interface(Output, vertex ? interpolators : null);
-        stage.Entry();
         // This backend emits standalone code without UnityCG macros.
-        return MatrixChain.FoldText(stage.prefix + stage.Render(0, source.Length), macros: false);
+        var lower = new HlslStatements(token => stage.edits.GetValueOrDefault(token.StartIndex).Text);
+        lower.Rewrite(doc, block => MatrixChain.Apply(block, macros: false), stage.Replace);
+        stage.Entry();
+        return stage.prefix + stage.Render(0, source.Length);
     }
 
     private void Replace(ITerminalNode node, string value) =>
@@ -94,7 +96,9 @@ internal sealed class SpirvHlsl(HlslTree.Document doc, bool vertex)
 
     private void BindGlobals(IReadOnlyDictionary<int, string> textures, IReadOnlyDictionary<string, string> buffers)
     {
-        var occupied = new HashSet<string>(StringComparer.Ordinal);
+        var occupied = doc.Nodes<H.ParameterContext>().Select(p => p.IDENT()?.GetText()).ToHashSet(StringComparer.Ordinal);
+        foreach (var local in doc.Nodes<H.FunctionDefinitionContext>().SelectMany(HlslTree.Descendants<H.VariableDeclaratorContext>))
+            occupied.Add(local.IDENT().GetText());
         var declarations = new List<ITerminalNode>();
         var mapped = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in doc.Root.externalItem())
@@ -210,7 +214,6 @@ internal sealed class SpirvHlsl(HlslTree.Document doc, bool vertex)
             if (exits.Length > 0 && HlslTree.Descendants<H.VariableDeclaratorContext>(inner)
                 .Any(local => reads.Contains(local.IDENT().GetText()))) continue;
 
-            if (vertex) RemovePositionFlip(inner);
             string epilogue = Render(after, body.Stop.StartIndex);
             foreach (var exit in exits) Replace(exit, "{ " + epilogue + "\n}");
             // Keep the helper's scope, so declarations cannot shadow wrapper locals.
@@ -219,28 +222,5 @@ internal sealed class SpirvHlsl(HlslTree.Document doc, bool vertex)
             Replace(helper, "");
             return;
         }
-    }
-
-    // Only the terminal store to the stage's built-in position may be
-    // cancelled. Negations in user expressions or branches stay intact.
-    private void RemovePositionFlip(H.CompoundStatementContext body)
-    {
-        static bool PositionY(ParserRuleContext node) =>
-            Unwrap(node) is H.FieldExprContext field && field.IDENT().GetText() == "y" &&
-            Unwrap(field.postfixExpression()) is H.IdentifierExprContext id && id.GetText() == "gl_Position";
-        var list = body.statement();
-        int i = list.Length - 1;
-        if (i >= 0 && list[i] is H.ReturnStmtContext) i--;
-        if (i < 0 || list[i] is not H.SimpleStmtContext last ||
-            Unwrap(last.simpleStatement().expression()) is not H.AssignExprContext assignment ||
-            !PositionY(assignment.unaryExpression()) ||
-            Unwrap(assignment.assignmentExpression()) is not H.UnaryOpExprContext minus ||
-            minus.Start.Type != H.MINUS || !PositionY(minus.unaryExpression())) return;
-        if (HlslTree.Descendants<H.VariableDeclaratorContext>(body)
-            .Any(local => local.IDENT().GetText() == "gl_Position")) return;
-        var output = HlslSyntax.Structure(doc, Output);
-        if (output?.structBody().structMember().Any(m => m.variableDeclarator().IDENT().GetText() == "gl_Position" &&
-            string.Equals(m.semantic()?.GetText(), "SV_Position", StringComparison.OrdinalIgnoreCase)) == true)
-            Replace(last, "");
     }
 }

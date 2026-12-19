@@ -98,6 +98,29 @@ public sealed class SpirvHlslTests
             .And.Contain("p.yyyy * values[1]").And.Not.Contain("mul(values,"));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AuthoredPositionInversionRemainsUnderShaderControl(bool negate)
+    {
+        const string flip = "gl_Position.y = -gl_Position.y;";
+        var text = SpirvHlsl.Rewrite($$"""
+            static float4 gl_Position;
+            struct SPIRV_Cross_Input { float4 v : TEXCOORD0; };
+            struct SPIRV_Cross_Output { float4 gl_Position : SV_Position; };
+            void body() { gl_Position.x = 1; {{(negate ? flip : "")}} }
+            SPIRV_Cross_Output main(SPIRV_Cross_Input input)
+            {
+                gl_Position = input.v;
+                body();
+                SPIRV_Cross_Output result;
+                result.gl_Position = gl_Position;
+                return result;
+            }
+            """, true, attributes: ["in_POSITION0"]);
+        Assert.That(text, Does.Contain("float4 v : POSITION;"));
+        Assert.That(text.Contains(flip, StringComparison.Ordinal), Is.EqualTo(negate));
+    }
+
     [Test]
     public void BrokenWrapperFailsBeforeApplyingPartialRenames()
     {

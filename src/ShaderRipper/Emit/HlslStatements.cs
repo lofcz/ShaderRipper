@@ -7,16 +7,18 @@ namespace ShaderRipper.Emit;
 
 /// <summary>Lower the supported expressions from ANTLR, then edit only the exact
 /// token spans of matched assignments. Other statements and trivia stay in place.</summary>
-internal static class HlslStatements
+internal sealed class HlslStatements(Func<IToken, string> alias = null)
 {
-    private static Expr Read(ParserRuleContext node)
+    private string Name(IToken token) => alias?.Invoke(token) ?? token.Text;
+
+    private Expr Read(ParserRuleContext node)
     {
         while (node.ChildCount == 1 && node.GetChild(0) is ParserRuleContext child)
             node = child;
         switch (node)
         {
             case H.IdentifierExprContext v:
-                return new Ref(v.IDENT().GetText());
+                return new Ref(Name(v.Start));
             case H.LiteralContext n when n.Start.Type is H.INTCONSTANT or H.FLOATCONSTANT:
                 return new Number(n.Start.Text);
             case H.ParenPrimaryContext p:
@@ -62,6 +64,16 @@ internal static class HlslStatements
             offset = prefix.Length;
         }
 
+        var edits = new HlslEdits(source);
+        new HlslStatements().Rewrite(doc, transform, (node, text) =>
+            edits.Replace(node.Start.StartIndex - offset, node.Stop.StopIndex + 1 - offset, text));
+        return edits.Apply();
+    }
+
+    // Hosts that already own the ANTLR tree supply their scoped aliases and
+    // receive edits against the same source spans as their other rewrites.
+    internal void Rewrite(HlslTree.Document doc, Action<Block> transform, Action<ParserRuleContext, string> replace)
+    {
         var excluded = new HashSet<string>();
         var sensitive = new HashSet<string>();
         var matrices = new HashSet<string>();
@@ -76,7 +88,7 @@ internal static class HlslStatements
         }
         foreach (var d in doc.Nodes<H.VariableDeclaratorContext>())
         {
-            string name = d.IDENT().GetText();
+            string name = Name(d.IDENT().Symbol);
             var type = (d.Parent as H.CbufferMemberContext)?.fullySpecifiedType()
                     ?? (d.Parent.Parent as H.VariableDeclContext)?.fullySpecifiedType();
             if (type != null)
@@ -84,7 +96,7 @@ internal static class HlslStatements
                     type.typeModifier().Any(m => m.Start.Type is H.VOLATILE or H.PRECISE or H.SHARED or H.GROUPSHARED));
         }
         foreach (var p in doc.Nodes<H.ParameterContext>())
-            Declare(p.IDENT()?.GetText(), p.typeSpecifier().Start.Text, false,
+            Declare(p.IDENT() is { } id ? Name(id.Symbol) : null, p.typeSpecifier().Start.Text, false,
                 p.parameterModifier().Any(m => m.Start.Type == H.PRECISE));
 
         Write Lower(ParserRuleContext node)
@@ -96,7 +108,7 @@ internal static class HlslStatements
             {
                 var token = doc.Tokens.Get(i);
                 if (token.Type is H.LINE_COMMENT or H.BLOCK_COMMENT ||
-                    token.Type == H.IDENT && sensitive.Contains(token.Text)) return null;
+                    token.Type == H.IDENT && sensitive.Contains(Name(token))) return null;
             }
             return expression switch
             {
@@ -106,7 +118,6 @@ internal static class HlslStatements
             };
         }
 
-        var edits = new HlslEdits(source);
         foreach (var scope in doc.Nodes<H.CompoundStatementContext>())
         {
             // Include ppLine entries as barriers, even though they are not statements.
@@ -117,14 +128,9 @@ internal static class HlslStatements
                     s.simpleStatement().declaration()?.variableDecl() is { } decl &&
                     decl.fullySpecifiedType().typeModifier().Length == 0)
                     foreach (var local in decl.variableDeclaratorList().variableDeclarator())
-                        block.LocalDeclarations[local.IDENT().GetText()] = i;
+                        block.LocalDeclarations[Name(local.IDENT().Symbol)] = i;
             transform(block);
-            foreach (var (index, text) in block.Changes)
-            {
-                var node = nodes[index];
-                edits.Replace(node.Start.StartIndex - offset, node.Stop.StopIndex + 1 - offset, text);
-            }
+            foreach (var (index, text) in block.Changes) replace(nodes[index], text);
         }
-        return edits.Apply();
     }
 }
