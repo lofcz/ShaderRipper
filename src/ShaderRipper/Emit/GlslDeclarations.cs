@@ -58,7 +58,8 @@ internal sealed partial class GlslTranslator
         {
             string active = raw.StartsWith("Xhlslcc_UnusedX", StringComparison.Ordinal)
                 ? raw["Xhlslcc_UnusedX".Length..] : raw;
-            if (active.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal) && mapped == "float4")
+            bool packed = active.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal) && mapped == "float4";
+            if (packed)
             {
                 if (shape is not [{ Length: int columns }] || columns < 4 || columns % 4 != 0)
                     throw new NotSupportedException($"Invalid packed matrix extent for {raw}.");
@@ -67,7 +68,9 @@ internal sealed partial class GlslTranslator
                 if (columns > 4) _packedMatrixArrays.Add(name);
             }
             if (shape.Length != 0) _arrays.Add(name);
-            else if (mapped == "float4x4") _matrixColumns.Add(name);
+            else if (mapped == "float4x4" && (packed || syntax is G.StructDeclaratorContext ||
+                type.typeQualifier().Any(q => q.storageQualifier()?.Start.Type == G.UNIFORM)))
+                _matrixColumns.Add(name);
         }
         return new Variable(mapped, name, shape, value, Symbol: raw);
     }

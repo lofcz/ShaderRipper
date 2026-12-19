@@ -601,9 +601,7 @@ namespace ShaderRipper.Emit
             "ivec2" => "int2", "ivec3" => "int3", "ivec4" => "int4",
             "uvec2" => "uint2", "uvec3" => "uint3", "uvec4" => "uint4",
             "bvec2" => "bool2", "bvec3" => "bool3", "bvec4" => "bool4",
-            "mat3" => "float3x3", "mat4" => "float4x4",
-            "mat2" => "float2x2",
-            _ => gl,
+            _ => MatrixShape.From(gl)?.Type ?? gl,
         };
 
         // ------------------------------------------------------------- rewriting
@@ -662,7 +660,7 @@ namespace ShaderRipper.Emit
             return (GlslParser.TranslationUnitContext)node;
         }
 
-        private string AtomicScratch(ParserRuleContext node)
+        private HashSet<string> ReservedNames(ParserRuleContext node)
         {
             if (_reservedIdentifiers == null)
             {
@@ -679,9 +677,15 @@ namespace ShaderRipper.Emit
                     else for (int i = 0; i < child.ChildCount; ++i) pending.Push(child.GetChild(i));
                 }
             }
+            return _reservedIdentifiers;
+        }
+
+        private string AtomicScratch(ParserRuleContext node)
+        {
+            var names = ReservedNames(node);
             string stem = "_sri_old";
             string name = stem;
-            for (int i = 1; !_reservedIdentifiers.Add(name); ++i) name = stem + i;
+            for (int i = 1; !names.Add(name); ++i) name = stem + i;
             return name;
         }
 
@@ -779,6 +783,15 @@ namespace ShaderRipper.Emit
                     string name = Identifier(symbol.Name) ?? symbol.Name;
                     bool packed = _packedMatrixArrays.Contains(name);
                     if (!packed && !_matrixColumns.Contains(name)) return null;
+                    // Reconstruct columns without DirectX matrix swizzles inside
+                    // constructors. A dynamic packed offset must run only once.
+                    if (MatrixArgument(access))
+                    {
+                        if (!packed) return $"transpose({name})[{Render(access.expression())}]";
+                        if (GlslSource.Integer(GlslFlow.Read(access.expression()), out int slot) && slot >= 0)
+                            return $"transpose({name}[{slot / 4}])[{slot % 4}]";
+                        return _matrices.PackedColumn(name, Render(access.expression()));
+                    }
                     if (GlslSource.Integer(GlslFlow.Read(access.expression()), out int column) && column >= 0)
                     {
                         if (packed) return Resolve.CbResolver.MatrixColumn($"{name}[{column / 4}]", column % 4, 4);
@@ -814,6 +827,8 @@ namespace ShaderRipper.Emit
             if (name == "atomicAdd")
                 throw new NotSupportedException("atomicAdd requires a standalone operation, assignment or initializer.");
             var args = Arguments(call.Syntax).Select(Render).ToList();
+            if (call.Syntax is GlslParser.ConstructorCallContext && MatrixShape.From(name) is { } matrix)
+                return MatrixConstructor(call, matrix, args);
             string mapped = MapType(name);
             if (BuiltinTypes.Contains(mapped))
             {
@@ -1068,9 +1083,11 @@ namespace ShaderRipper.Emit
                 case GlslLexer.BVEC2: return "bool2";
                 case GlslLexer.BVEC3: return "bool3";
                 case GlslLexer.BVEC4: return "bool4";
-                case GlslLexer.MAT2: return "float2x2";
-                case GlslLexer.MAT3: return "float3x3";
-                case GlslLexer.MAT4: return "float4x4";
+                case GlslLexer.MAT2 or GlslLexer.MAT3 or GlslLexer.MAT4:
+                case GlslLexer.MAT2X2 or GlslLexer.MAT2X3 or GlslLexer.MAT2X4:
+                case GlslLexer.MAT3X2 or GlslLexer.MAT3X3 or GlslLexer.MAT3X4:
+                case GlslLexer.MAT4X2 or GlslLexer.MAT4X3 or GlslLexer.MAT4X4:
+                    return MapType(t.Text);
                 case GlslLexer.IDENT:
                     if (context is GlslParser.FieldSelectorContext or GlslParser.DeclaratorContext or
                         GlslParser.ParameterDeclarationContext or GlslParser.StructDeclaratorContext) return null;

@@ -156,6 +156,7 @@ internal sealed partial class GlslTranslator
         public string Write(IReadOnlyList<GlslTranslator> stages, IReadOnlySet<string> captures)
         {
             var bodies = new StringBuilder();
+            var matrices = new MatrixConstructors(stages);
             var helpers = new Dictionary<string, G.FunctionDefinitionContext[]>(StringComparer.Ordinal);
             var vertex = stages.FirstOrDefault(stage => stage._vertex);
             if (vertex != null)
@@ -166,6 +167,7 @@ internal sealed partial class GlslTranslator
                 }
             foreach (var stage in stages)
             {
+                stage._matrices = matrices;
                 if (!stage._vertex && vertex != null)
                     stage._coordinates.Varyings.UnionWith(vertex._coordinates.Varyings);
                 foreach (var group in stage._helpers.GroupBy(fn => fn.IDENT().GetText(), StringComparer.Ordinal))
@@ -213,6 +215,7 @@ internal sealed partial class GlslTranslator
             }
             WriteBuffers(sb);
             WriteTextures(sb);
+            sb.Append(matrices.Definitions);
             foreach (var helper in _synth)
                 if (SynthHelperText.TryGetValue(helper, out string text)) sb.Append(text);
                 else if (TextureShapes.TryGetValue(helper, out var shape)) sb.Append(TextureSizeHelper(helper, shape));
