@@ -84,10 +84,12 @@ namespace ShaderRipper.Ast
         public bool Indexed => Relative.HasValue || Row >= 0;
     }
 
+    internal enum QueryResult { Float, Int, UInt, ReciprocalFloat }
+
     internal sealed class Instruction
     {
         public string Opcode;       // "add", "sample_indexable(...)(...)" reduced to its base
-        public string OpcodeFull;   // as written, including type groups and _sat
+        public QueryResult Result;
         public bool Saturate;
         public bool Precise;
         public List<Operand> Args = new();
@@ -100,7 +102,7 @@ namespace ShaderRipper.Ast
         public int Register;
         public int Count;
         public int Dimension;
-        public string Raw;
+        public bool RawBuffer;
 
         /// <summary>
         /// `dcl_resource_structured t0, 32` -- the record stride in bytes.  A load
@@ -262,7 +264,7 @@ namespace ShaderRipper.Ast
 
         private void ReadDecl(DxbcAsmParser.DeclarationContext ctx)
         {
-            var d = new Decl { Raw = ctx.GetText() };
+            var d = new Decl();
             var reg = ctx.regToken();
             switch (ctx.Start.Type)
             {
@@ -309,46 +311,15 @@ namespace ShaderRipper.Ast
                     d.Register = ctx.REG_S() == null ? 0 : IndexOf(ctx.REG_S().GetText());
                     break;
                 case DxbcAsmParser.DCL_RESOURCE:
-                    d.Kind = "texture";
-                    d.Raw = ctx.GetText();
+                case DxbcAsmParser.DCL_UAV:
+                    d.Kind = ctx.DCL_RESOURCE() != null ? "texture" : "uav";
                     d.Register = reg == null ? 0 : IndexOf(reg.GetText());
-                    d.Dimension = DimensionOf(ctx.GetText());
-                    d.Structured = ctx.GetText().Contains("structured", StringComparison.OrdinalIgnoreCase);
-                    d.Ms = ctx.GetText().Contains("texture2dms", StringComparison.OrdinalIgnoreCase)
-                        || ctx.GetText().Contains("texture2darrayms", StringComparison.OrdinalIgnoreCase)
-                        || ctx.GetText().Contains("ms(", StringComparison.OrdinalIgnoreCase)
-                        || ctx.GetText().Contains("ms (", StringComparison.OrdinalIgnoreCase);
-                    // A zero sample count leaves MSAA sizing to the resource view.
-                    var sc = ctx.sampleCount();
-                    if (sc?.number() != null) d.Samples = Number(sc.number());
-                    // `dcl_resource_structured t0, 32` -- the stride is the one bare
-                    // number in the argument list.
-                    var stride = ctx.dclArgs();
-                    if (stride != null && d.Structured)
+                    ReadResource(ctx.Start, d);
+                    if (ctx.sampleCount()?.number() is { } samples) d.Samples = Number(samples);
+                    if (d.Structured && ctx.dclArgs() is { } stride)
                         foreach (var arg in stride.dclArg())
                             foreach (var atom in arg.dclAtom())
-                                if (atom.number() != null && atom.operand() == null && atom.IDENT() == null)
-                                    d.Stride = Number(atom.number());
-                    break;
-                case DxbcAsmParser.DCL_UAV:
-                    // `dcl_uav_structured u4, 16` -- a structured buffer the program
-                    // reads (a voxel field, a GPU-driven list).  This landed in
-                    // "other" and was never declared, so the body's `t4.Load(...)`
-                    // named a resource that did not exist (X3004, undeclared
-                    // identifier).
-                    d.Kind = "uav";
-                    d.Raw = ctx.GetText();
-                    d.Register = reg == null ? 0 : IndexOf(reg.GetText());
-                    d.Dimension = DimensionOf(ctx.GetText());
-                    d.Structured = ctx.GetText().Contains("structured", StringComparison.OrdinalIgnoreCase);
-                    {
-                        var uargs = ctx.dclArgs();
-                        if (uargs != null && d.Structured)
-                            foreach (var arg in uargs.dclArg())
-                                foreach (var atom in arg.dclAtom())
-                                    if (atom.number() != null && atom.operand() == null && atom.IDENT() == null)
-                                        d.Stride = Number(atom.number());
-                    }
+                                if (atom.number() != null) d.Stride = Number(atom.number());
                     break;
                 case DxbcAsmParser.DCL_TGSM:
                     d.Kind = "groupshared";
@@ -387,7 +358,6 @@ namespace ShaderRipper.Ast
                     // not one.  Its register index is meaningless (the operands are
                     // spelled by name), so the name is what the declaration carries.
                     d.Kind = "input";
-                    d.Raw = ctx.GetText();
                     var svOp = ctx.operand() == null ? null : OperandOf(ctx.operand());
                     if (svOp != null && svOp.Kind == RegKind.VSv)
                     {
@@ -432,22 +402,31 @@ namespace ShaderRipper.Ast
             return int.TryParse(tokenText[i..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
         }
 
-        private static int DimensionOf(string text)
+        // Only the declaration token names the resource. Type arguments and
+        // operands cannot change the declaration's shape.
+        private static void ReadResource(IToken token, Decl d)
         {
-            // The most specific spelling first: `texture2dmsarray` and
-            // `texture2darray` both contain "texture2d", so testing 2D first
-            // declared an array as a plain 2D texture and the array index in the
-            // coordinate was silently dropped.
-            if (text.Contains("texture2dmsarray")) return 5;
-            if (text.Contains("texture2darray")) return 5;
-            if (text.Contains("texture1darray")) return 6;
-            if (text.Contains("texturecubearray")) return 8;
-            if (text.Contains("texture3d")) return 3;
-            if (text.Contains("texturecube")) return 4;
-            if (text.Contains("texture2d")) return 2;
-            if (text.Contains("texture1d")) return 1;
-            if (text.Contains("buffer")) return 7;
-            return 2;
+            int prefix = token.Type == DxbcAsmParser.DCL_RESOURCE ? "dcl_resource_".Length : "dcl_uav_".Length;
+            foreach (var part in token.Text[prefix..].ToLowerInvariant().Split('_'))
+            {
+                switch (part)
+                {
+                    case "structured": d.Structured = true; break;
+                    case "raw": d.RawBuffer = true; break;
+                    case "texture1d": d.Dimension = 1; break;
+                    case "texture2d": d.Dimension = 2; break;
+                    case "texture3d": d.Dimension = 3; break;
+                    case "texturecube": d.Dimension = 4; break;
+                    case "texture2darray": d.Dimension = 5; break;
+                    case "texture1darray": d.Dimension = 6; break;
+                    case "buffer": d.Dimension = 7; break;
+                    case "texturecubearray": d.Dimension = 8; break;
+                    case "texture2dms": d.Dimension = 2; d.Ms = true; break;
+                    case "texture2dmsarray":
+                    case "texture2darrayms": d.Dimension = 5; d.Ms = true; break;
+                }
+            }
+            if (d.Dimension == 0) d.Dimension = 2;
         }
 
         // ---------------------------------------------------------- instructions
@@ -457,14 +436,10 @@ namespace ShaderRipper.Ast
             var header = ctx.opcodeHeader();
             if (header == null) return;
 
-            var ins = new Instruction
-            {
-                OpcodeFull = header.GetText().Trim(),
-                Raw = Text(ctx),
-            };
-            ins.Opcode = BaseOpcode(ins.OpcodeFull, out bool sat, out bool precise);
-            ins.Saturate = sat;
-            ins.Precise = precise;
+            var ins = new Instruction { Raw = Text(ctx) };
+            var identifiers = header.IDENT();
+            ins.Opcode = DecodeOpcode(identifiers[0].GetText(), ins);
+            if (identifiers.Length > 1) DecodeOpcode(identifiers[1].GetText(), ins);
 
             var list = ctx.operandList();
             if (list != null)
@@ -479,30 +454,26 @@ namespace ShaderRipper.Ast
         /// lets one handler serve the indexable/non-indexable spellings of the
         /// same instruction.
         /// </summary>
-        private static string BaseOpcode(string full, out bool saturate, out bool precise)
+        private static string DecodeOpcode(string symbol, Instruction ins)
         {
-            saturate = false;
-            precise = false;
-            string name = full;
-            int cut = name.IndexOf('(');
-            if (cut >= 0) name = name[..cut];
-
-            // `sample_indexable(...)` is the same instruction as `sample`; the
-            // postfix says the resource is an indexable one, nothing more.
-            if (name.EndsWith("_indexable", StringComparison.Ordinal))
-                name = name[..^"_indexable".Length];
-
-            // `sampleinfo_uint` / `resinfo_uint` spell the result type as a suffix.
-            // It only says the bits are an integer pattern, not which instruction
-            // this is, so it goes with the other modifiers.
-            foreach (string suffix in new[] { "_uint", "_int", "_rcpFloat", "_sat", "_precise" })
+            // The grammar separates type groups and the optional trailing
+            // modifier token. Opcode stems may themselves contain underscores.
+            int split;
+            while ((split = symbol.LastIndexOf('_')) >= 0)
             {
-                if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
-                if (suffix == "_sat") saturate = true;
-                else if (suffix == "_precise") precise = true;
-                name = name[..^suffix.Length];
+                switch (symbol[(split + 1)..].ToLowerInvariant())
+                {
+                    case "indexable": break;
+                    case "uint": ins.Result = QueryResult.UInt; break;
+                    case "int": ins.Result = QueryResult.Int; break;
+                    case "rcpfloat": ins.Result = QueryResult.ReciprocalFloat; break;
+                    case "sat": ins.Saturate = true; break;
+                    case "precise": ins.Precise = true; break;
+                    default: return symbol;
+                }
+                symbol = symbol[..split];
             }
-            return name;
+            return symbol;
         }
 
         internal static Operand OperandOf(DxbcAsmParser.OperandContext ctx)

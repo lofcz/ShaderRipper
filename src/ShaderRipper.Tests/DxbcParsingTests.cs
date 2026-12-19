@@ -102,6 +102,29 @@ public class DxbcParsingTests
     }
 
     [Test]
+    public void ResourceShapesAndOpcodeModifiersUseOnlyTheirOwnTokens()
+    {
+        var m = Module.Read("""
+            ps_5_0
+            dcl_resource_texture2d (structured, texturecube, uint, float) t0
+            dcl_resource_texture2darrayms(4) (float,float,float,float) t1
+            resinfo_indexable(texture2d)(other_uint,float,float,float) r0.x, l(0), t0
+            resinfo_indexable(texture2d)(float,float,float,float)_uint r0.y, l(0), t0
+            sample_c_lz_sat_indexable(texture2d)(float,float,float,float) r0.x, r1.xy, t0, s0, r1.z
+            ret
+            """);
+        Assert.That(m.ParseErrors, Is.Zero);
+        Assert.That(m.Decls[0].Structured, Is.False);
+        Assert.That(m.Decls[0].Dimension, Is.EqualTo(2));
+        Assert.That(m.Decls[1].Dimension, Is.EqualTo(5));
+        Assert.That(m.Decls[1].Ms, Is.True);
+        Assert.That(m.Code[0].Result, Is.EqualTo(QueryResult.Float));
+        Assert.That(m.Code[1].Result, Is.EqualTo(QueryResult.UInt));
+        Assert.That(m.Code[2].Opcode, Is.EqualTo("sample_c_lz"));
+        Assert.That(m.Code[2].Saturate, Is.True);
+    }
+
+    [Test]
     public void SparseSignatureMasksStayInTheirOwnSection()
     {
         var m = Module.Read("// Input signature:\n// TEXCOORD 2 x  w 0 NONE float x  w\n" +

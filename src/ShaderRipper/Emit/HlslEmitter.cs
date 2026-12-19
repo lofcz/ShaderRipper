@@ -1960,17 +1960,6 @@ namespace ShaderRipper.Emit
             return last >= '2' && last <= '4' ? last - '0' : 4;
         }
 
-        /// <summary>
-        /// True for a `dcl_resource_raw` / `dcl_uav_raw`: an untyped byte buffer.
-        ///
-        /// The declaration grammar has no separate rule for it (the token is
-        /// <c>dcl_resource_raw</c>, matched by the generic resource rule), so the raw
-        /// wording is what distinguishes it.  A raw view has no dimension, which is
-        /// also why <see cref="Decl"/>'s <c>Dimension</c> cannot answer this.
-        /// </summary>
-        private static bool RawBuffer(Decl d) =>
-            d.Raw != null && d.Raw.Contains("_raw", StringComparison.OrdinalIgnoreCase);
-
         /// <summary>Record one <c>dcl_resource</c> as a bound resource for the RDEF.</summary>
         private void RecordTexture(string name, Decl d, bool byteAddress)
         {
@@ -2036,7 +2025,7 @@ namespace ShaderRipper.Emit
                 // `ByteAddressBuffer.Load`.  Declaring it as a Texture2D left the
                 // emitted `t0.Load4(...)` with no matching overload, and every
                 // compute kernel reads its input lists this way.
-                if (RawBuffer(d))
+                if (d.RawBuffer)
                 {
                     _sb.Append($"ByteAddressBuffer {name} : register(t{d.Register});\n");
                     RecordTexture(name, d, byteAddress: true);
@@ -2110,7 +2099,7 @@ namespace ShaderRipper.Emit
                 // with a coordinate.  Both are `RW`: a u# register only accepts the
                 // read-write spelling (a plain ByteAddressBuffer binds to t# and fxc
                 // answers X3530, "buffer requires a 't' register").
-                string uty = d.Structured || RawBuffer(d) ? "RWByteAddressBuffer"
+                string uty = d.Structured || d.RawBuffer ? "RWByteAddressBuffer"
                            : d.Dimension switch
                            {
                                1 => "RWTexture1D<float4>",
@@ -3680,7 +3669,7 @@ namespace ShaderRipper.Emit
                         string layers = info.Dimension == 5 ? $", {prefix}d" : "";
                         Line($"{TexName(a[1].Index)}.GetDimensions({prefix}w, {prefix}h{layers}, {prefix}n);");
                         WriteResourceQuery(d, a[0], a[1], new[] { $"{prefix}n", "0u", "0u", "0u" },
-                            ins.OpcodeFull.Contains("_uint", StringComparison.Ordinal));
+                            ins.Result == QueryResult.UInt);
                     }
                     return true;
 
@@ -4047,7 +4036,7 @@ namespace ShaderRipper.Emit
             var decl = uav
                 ? _m.Decls.FirstOrDefault(x => x.Kind == "uav" && x.Register == resource.Index)
                 : TextureDecl(resource.Index);
-            if (decl == null || decl.Dimension == 7 || decl.Structured || RawBuffer(decl)) return false;
+            if (decl == null || decl.Dimension == 7 || decl.Structured || decl.RawBuffer) return false;
 
             string prefix = $"_ri{_resInfoSeq++}";
             string name = uav ? UavName(resource.Index) : TexName(resource.Index);
@@ -4072,8 +4061,8 @@ namespace ShaderRipper.Emit
 
             // A reciprocal query applies to spatial axes. Array size and mip count
             // are returned as ordinary floats.
-            bool reciprocal = ins.OpcodeFull.Contains("_rcpfloat", StringComparison.OrdinalIgnoreCase);
-            bool integer = ins.OpcodeFull.Contains("_uint", StringComparison.Ordinal);
+            bool reciprocal = ins.Result == QueryResult.ReciprocalFloat;
+            bool integer = ins.Result == QueryResult.UInt;
             string axes = decl.Dimension switch { 1 or 6 => "x", 3 => "xyz", _ => "xy" };
             WriteResourceQuery(d, a[0], resource,
                 new[] { $"{prefix}w", $"{prefix}h", $"{prefix}d", $"{prefix}n" }, integer,
@@ -4108,7 +4097,7 @@ namespace ShaderRipper.Emit
             bool uav = resource.Kind == RegKind.U;
             string kind = uav ? "uav" : "texture";
             var decl = _m.Decls.FirstOrDefault(d => d.Kind == kind && d.Register == resource.Index);
-            if (decl == null || (decl.Structured ? decl.Stride <= 0 : !RawBuffer(decl) && decl.Dimension != 7))
+            if (decl == null || (decl.Structured ? decl.Stride <= 0 : !decl.RawBuffer && decl.Dimension != 7))
                 return false;
 
             string count = $"_bufCount{_resInfoSeq++}";
