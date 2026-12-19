@@ -28,37 +28,120 @@ internal sealed class GlslSource
     [Flags]
     private enum Target { None = 0, Vertex = 1, Fragment = 2, Both = Vertex | Fragment }
 
-    private static Target StageGuard(string[] directive)
+    // An unexpanded feature macro can be true or false. Only stages for
+    // which a branch is definitely taken disappear from its later siblings.
+    private readonly record struct Condition(Target Possible, Target Certain)
     {
-        var symbol = directive switch
-        {
-            ["ifdef", var name] => name,
-            ["if" or "elif", "defined", var name] => name,
-            ["if" or "elif", "defined", "(", var name, ")"] => name,
-            _ => null
-        };
-        return symbol switch
-        {
-            "VERTEX" => Target.Vertex,
-            "FRAGMENT" => Target.Fragment,
-            _ => Target.None
-        };
+        public static Condition Unknown => new(Target.Both, Target.None);
+        public static Condition Known(Target target) => new(target, target);
+        public Condition Negated => new(Target.Both & ~Certain, Target.Both & ~Possible);
     }
 
-    // The grammar intentionally leaves PP lines opaque. Use its lexer again
-    // on just the directive to distinguish comments, identifiers and delimiters.
-    private static string[] Directive(IToken pp)
+    private readonly record struct Scope(Target Parent, Target Remaining, bool HasElse);
+
+    private static int? Evaluate(GlslFlow.Expr expression, bool vertex)
+    {
+        static int? StageName(string name, bool vertex) => name switch
+        {
+            "VERTEX" => vertex ? 1 : 0,
+            "FRAGMENT" => vertex ? 0 : 1,
+            _ => null
+        };
+        switch (expression)
+        {
+            case GlslFlow.Variable variable:
+                return StageName(variable.Name, vertex);
+            case GlslFlow.Call { Name: "defined", Args: [GlslFlow.Variable argument] }:
+                return StageName(argument.Name, vertex);
+            case GlslFlow.Literal literal when Integer(literal, out int number):
+                return number;
+            case GlslFlow.Unary { Op: G.BANG } unary:
+                return Evaluate(unary.Operand, vertex) switch { null => null, 0 => 1, _ => 0 };
+            case GlslFlow.Binary binary:
+                int? left = Evaluate(binary.Left, vertex), right = Evaluate(binary.Right, vertex);
+                if (binary.Op == G.AND_OP && (left == 0 || right == 0)) return 0;
+                if (binary.Op == G.OR_OP && (left is not (null or 0) || right is not (null or 0))) return 1;
+                if (left == null || right == null) return null;
+                return binary.Op switch
+                {
+                    G.AND_OP => 1,
+                    G.OR_OP => 0,
+                    G.EQUAL_OP => left == right ? 1 : 0,
+                    G.NEQUAL_OP => left != right ? 1 : 0,
+                    _ => null
+                };
+            default: return null;
+        }
+    }
+
+    // The outer grammar keeps macro bodies opaque. For control lines, lex
+    // their operands and use the GLSL expression parser for operator precedence.
+    private static (string Name, Condition Guard) Directive(IToken pp, Diagnostics errors)
     {
         var lexer = new GlslLexer(new AntlrInputStream(pp.Text[1..]));
         lexer.RemoveErrorListeners();
-        var result = new List<string>();
-        for (var t = lexer.NextToken(); t.Type != TokenConstants.EOF; t = lexer.NextToken())
+        lexer.AddErrorListener(errors);
+        string name = lexer.NextToken().Text;
+        var unknown = (name, Condition.Unknown);
+        if (name is not ("ifdef" or "ifndef" or "if" or "elif" or "else" or "endif")) return unknown;
+
+        var tokens = lexer.GetAllTokens();
+        if (name is "else" or "endif")
         {
-            result.Add(t.Text);
-            if (result.Count == 1 && t.Text is not ("ifdef" or "if" or "elif")) break;
-            if (result.Count > 5) break;
+            if (tokens.Count != 0) errors.Count++;
+            return unknown;
         }
-        return result.ToArray();
+        if (name is "ifdef" or "ifndef")
+        {
+            if (tokens is not [var identifier] || !MacroName(identifier)) { errors.Count++; return unknown; }
+            var guard = identifier.Text switch
+            {
+                "VERTEX" => Condition.Known(Target.Vertex),
+                "FRAGMENT" => Condition.Known(Target.Fragment),
+                _ => Condition.Unknown
+            };
+            return (name, name == "ifndef" ? guard.Negated : guard);
+        }
+        if (tokens.Count == 0) { errors.Count++; return unknown; }
+
+        // Normalize the two legal defined forms into one named call. Keywords
+        // inside defined(...) are preprocessor names rather than GLSL types.
+        var expression = new List<IToken>(tokens.Count);
+        for (int i = 0; i < tokens.Count; ++i)
+        {
+            var token = tokens[i];
+            expression.Add(token);
+            if (token.Text != "defined") continue;
+            bool parenthesized = i + 1 < tokens.Count && tokens[i + 1].Type == G.LPAREN;
+            if (parenthesized) i++;
+            if (++i >= tokens.Count || !MacroName(tokens[i])) { errors.Count++; return unknown; }
+            expression.Add(new CommonToken(G.LPAREN, "("));
+            expression.Add(new CommonToken(tokens[i]) { Type = G.IDENT });
+            expression.Add(new CommonToken(G.RPAREN, ")"));
+            if (parenthesized && (++i >= tokens.Count || tokens[i].Type != G.RPAREN))
+            { errors.Count++; return unknown; }
+        }
+        var parser = new G(new CommonTokenStream(new ListTokenSource(expression)));
+        parser.RemoveErrorListeners();
+        var syntax = parser.conditionalExpression();
+        if (parser.NumberOfSyntaxErrors > 0 || parser.CurrentToken.Type != TokenConstants.EOF)
+        {
+            errors.Count += Math.Max(1, parser.NumberOfSyntaxErrors);
+            return unknown;
+        }
+        var condition = GlslFlow.Read(syntax);
+        Target possible = Target.None, certain = Target.None;
+        foreach (var target in new[] { Target.Vertex, Target.Fragment })
+        {
+            int? value = Evaluate(condition, target == Target.Vertex);
+            if (value != 0) possible |= target;
+            if (value is not (null or 0)) certain |= target;
+        }
+        return (name, new Condition(possible, certain));
+
+        static bool MacroName(IToken token) => token.Text.Length > 0 &&
+            (char.IsAsciiLetter(token.Text[0]) || token.Text[0] == '_') &&
+            token.Text.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
     }
 
     internal GlslSource(string source)
@@ -72,59 +155,91 @@ internal sealed class GlslSource
 
         var vertex = new List<IToken>();
         var fragment = new List<IToken>();
-        var scopes = new Stack<(Target Parent, Target Taken)>();
-        Target active = Target.Both, explicitStages = Target.None, inferred = Target.None;
+        var scopes = new Stack<Scope>();
+        Target active = Target.Both, explicitStages = Target.None;
         foreach (var token in lexer.GetAllTokens())
         {
             if (token.Type == GlslLexer.PP)
             {
-                var pp = Directive(token);
-                var guard = StageGuard(pp);
-                switch (pp.FirstOrDefault())
+                var (name, condition) = Directive(token, errors);
+                switch (name)
                 {
                     case "ifdef" or "ifndef" or "if":
-                        scopes.Push((active, guard));
-                        if (guard == Target.None) break;
-                        active &= guard;
-                        explicitStages |= active;
+                        scopes.Push(new(active, active & ~condition.Certain, false));
+                        active &= condition.Possible;
                         continue;
-                    case "else" or "elif" when scopes.TryPeek(out var scope) && scope.Taken != Target.None:
+                    case "else" or "elif":
+                        if (!scopes.TryPeek(out var scope) || scope.HasElse) { errors.Count++; continue; }
                         scopes.Pop();
-                        active = scope.Parent & ~scope.Taken & (pp[0] == "else" ? Target.Both : guard);
-                        scopes.Push((scope.Parent, scope.Taken | active));
-                        if (guard != Target.None) explicitStages |= active;
+                        if (name == "else") condition = Condition.Known(Target.Both);
+                        active = scope.Remaining & condition.Possible;
+                        scopes.Push(new(scope.Parent, scope.Remaining & ~condition.Certain, name == "else"));
                         continue;
-                    case "endif" when scopes.TryPop(out var outer):
+                    case "endif":
+                        if (!scopes.TryPop(out var outer)) { errors.Count++; continue; }
                         active = outer.Parent;
-                        if (outer.Taken != Target.None) continue;
-                        break;
+                        continue;
                 }
             }
-            if (token.Type == GlslLexer.IDENT)
-            {
-                if (token.Text == "main" && active != Target.Both) explicitStages |= active;
-                if (token.Text == "gl_Position") inferred |= Target.Vertex;
-                if (token.Text is "gl_FragColor" or "gl_FragDepth" or "gl_FragCoord" ||
-                    token.Text.StartsWith("SV_Target", StringComparison.Ordinal)) inferred |= Target.Fragment;
-            }
+            else if (active != Target.Both) explicitStages |= active;
             if ((active & Target.Vertex) != 0) vertex.Add(token);
-            if ((active & Target.Fragment) != 0) fragment.Add(token);
+            // CommonTokenStream assigns TokenIndex. Shared tokens must not be
+            // renumbered when the second stage parses a different token sequence.
+            if ((active & Target.Fragment) != 0) fragment.Add(active == Target.Both ? new CommonToken(token) : token);
         }
-        Errors = errors.Count + scopes.Count(s => s.Taken != Target.None);
+        Errors = errors.Count + scopes.Count;
         if (Errors != 0) return;
-        var stages = explicitStages == Target.None ? inferred : explicitStages;
-        if ((stages & Target.Vertex) != 0) Parse(vertex, true);
-        if ((stages & Target.Fragment) != 0) Parse(fragment, false);
+        if (explicitStages == Target.None)
+        {
+            if (Parse(vertex) is not { } unit) return;
+            var inferred = Infer(unit);
+            if ((inferred & Target.Vertex) != 0) Stages.Add(new Stage(true, unit));
+            if ((inferred & Target.Fragment) != 0) Stages.Add(new Stage(false, unit));
+            return;
+        }
+        if ((explicitStages & Target.Vertex) != 0 && Parse(vertex) is { } vs) Stages.Add(new Stage(true, vs));
+        if ((explicitStages & Target.Fragment) != 0 && Parse(fragment) is { } ps) Stages.Add(new Stage(false, ps));
+        if (Errors != 0) Stages.Clear();
     }
 
-    private void Parse(List<IToken> tokens, bool vertex)
+    private G.TranslationUnitContext Parse(List<IToken> tokens)
     {
-        if (tokens.Count == 0) return;
+        if (tokens.Count == 0) return null;
         var parser = new G(new CommonTokenStream(new ListTokenSource(tokens)));
         parser.RemoveErrorListeners();
         var unit = parser.translationUnit();
         Errors += parser.NumberOfSyntaxErrors;
-        if (parser.NumberOfSyntaxErrors == 0) Stages.Add(new Stage(vertex, unit));
+        if (parser.NumberOfSyntaxErrors != 0) return null;
+        if (unit.externalItem().Count(item => item.functionDefinition() is { } fn &&
+            fn.compoundStatement() != null && fn.IDENT().GetText() == "main") > 1)
+        {
+            Errors++;
+            return null;
+        }
+        return unit;
+    }
+
+    private static Target Infer(G.TranslationUnitContext unit)
+    {
+        Target inferred = Target.None;
+        var nodes = new Stack<ParserRuleContext>();
+        nodes.Push(unit);
+        while (nodes.TryPop(out var node))
+        {
+            if (node is G.IdentifierContext id)
+            {
+                string name = id.IDENT().GetText();
+                if (GlslBindings.IsLocal(id, name)) continue;
+                if (name == "gl_Position") inferred |= Target.Vertex;
+                if (name is "gl_FragColor" or "gl_FragDepth" or "gl_FragCoord" ||
+                    name.StartsWith("SV_Target", StringComparison.Ordinal) &&
+                    name.AsSpan("SV_Target".Length).IndexOfAnyExceptInRange('0', '9') < 0)
+                    inferred |= Target.Fragment;
+            }
+            for (int i = 0; i < node.ChildCount; ++i)
+                if (node.GetChild(i) is ParserRuleContext child) nodes.Push(child);
+        }
+        return inferred;
     }
 
     internal static bool IsIdentifier(string value)
