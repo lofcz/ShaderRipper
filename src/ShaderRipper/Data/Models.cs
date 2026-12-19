@@ -61,6 +61,7 @@ namespace ShaderRipper.Data
     {
         public string Name;
         public string FallbackName = "";
+        public bool DisableNoSubshadersMessage;
         public List<Property> Props = new List<Property>();
         public List<SubShader> SubShaders = new List<SubShader>();
 
@@ -114,7 +115,7 @@ namespace ShaderRipper.Data
     {
         public string Name = "";
         public List<string> Attributes = new();
-        public string Description = "";
+        public string Description;
         public int Flags;
         public int Type;
         public float[] DefValue = new float[4];
@@ -172,7 +173,9 @@ namespace ShaderRipper.Data
         /// </summary>
         public string ZClipName = "", ZTestName = "", ZWriteName = "", CullingName = "";
         public string OffsetFactorName = "", OffsetUnitsName = "", AlphaToMaskName = "";
-        public int FogMode;
+        public int FogMode = -1;
+        public bool ExplicitFogDensity, ExplicitFogRange;
+        public float[] FogColor;
         public bool Lighting;
         public float FogDensity, FogStart, FogEnd;
         public bool RtSeparateBlend;

@@ -519,6 +519,10 @@ namespace ShaderRipper.Data
                         result.FallbackName = (string)sr.ReadValue(c);
                         break;
 
+                    case "m_DisableNoSubshadersMessage":
+                        result.DisableNoSubshadersMessage = Convert.ToBoolean(sr.ReadValue(c));
+                        break;
+
                     case "m_KeywordNames":
                         foreach (var kv in AsList(sr.ReadValue(c)))
                             if (kv is string ks) result.KeywordNames.Add(ks);
@@ -636,7 +640,12 @@ namespace ShaderRipper.Data
                 o.StencilRefName = FVName(stt, "stencilRef");
                 o.StencilReadMaskName = FVName(stt, "stencilReadMask");
                 o.StencilWriteMaskName = FVName(stt, "stencilWriteMask");
-                o.FogMode = Int(stt, "fogMode");
+                if (stt.ContainsKey("fogMode")) o.FogMode = Int(stt, "fogMode");
+                o.ExplicitFogDensity = stt.ContainsKey("fogDensity") && FVName(stt, "fogDensity").Length == 0;
+                o.ExplicitFogRange = stt.ContainsKey("fogStart") && FVName(stt, "fogStart").Length == 0;
+                if (stt.TryGetValue("fogColor", out var color) && color is Dictionary<string, object> rgba
+                    && FVName(stt, "fogColor").Length == 0)
+                    o.FogColor = [FV(rgba, "x", 0), FV(rgba, "y", 0), FV(rgba, "z", 0), FV(rgba, "w", 0)];
                 o.Lighting = Int(stt, "lighting") != 0;
                 o.FogDensity = FV(stt, "fogDensity", 0f);
                 o.FogStart = FV(stt, "fogStart", 0f);

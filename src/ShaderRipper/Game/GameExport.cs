@@ -1588,7 +1588,8 @@ namespace ShaderRipper.Game
             // original.  Passes without a program say so in place.
             var subShaders = PassTree(sh, name, typed);
             string text = Emit.ShaderLab.Wrap(name, sh.FallbackName, subShaders, props,
-                                              sh.ParsedForm?.CustomEditorName);
+                                              sh.ParsedForm?.CustomEditorName,
+                                              sh.ParsedForm?.DisableNoSubshadersMessage == true);
             var errs = Emit.ShaderLab.Check(text);
             return errs.Count == 0 ? (text, null) : (null, errs[0]);
         }
@@ -2656,36 +2657,30 @@ namespace ShaderRipper.Game
         }
 
         /// <summary>
-        /// The legacy <c>Fog { }</c> block, when the pass enables fog.
-        ///
-        /// <c>m_FogMode</c> is UnityEngine.Rendering.FogMode: 0 = off, 1 = linear,
-        /// 2 = exponential, 3 = exponential squared.  A mode of 0 means the shader
-        /// does not fog at all, which is ShaderLab's default, so nothing is
-        /// written; any other mode needs the block.
+        /// Preserve explicit fog overrides. Mode -1 inherits the render settings
+        /// and mode 0 explicitly disables fog.
         /// </summary>
         private static void AppendFog(Emit.ShaderLab.PassText pt, Pass pass)
         {
-            if (pass.FogMode == 0) return;
-
             string mode = pass.FogMode switch
             {
+                0 => "Off",
                 1 => "Linear",
                 2 => "Exp",
                 3 => "Exp2",
                 _ => null,
             };
-            if (mode == null) return;
-
-            pt.States.Add(string.Join("\n", new[]
-            {
-                "Fog",
-                "{",
-                "    Mode " + mode,
-                "    Color (0.5, 0.5, 0.5, 0.5)",
-                "    Density " + N(pass.FogDensity <= 0 ? 1f : pass.FogDensity),
-                "    Range " + N(pass.FogStart) + ", " + N(pass.FogEnd <= 0 ? 300f : pass.FogEnd),
-                "}",
-            }));
+            var lines = new List<string> { "Fog", "{" };
+            if (mode != null) lines.Add("    Mode " + mode);
+            if (pass.FogColor != null)
+                lines.Add("    Color (" + string.Join(", ", pass.FogColor.Select(N)) + ")");
+            if (pass.ExplicitFogDensity || pass.FogDensity != 0)
+                lines.Add("    Density " + N(pass.FogDensity));
+            if (pass.ExplicitFogRange || pass.FogStart != 0 || pass.FogEnd != 0)
+                lines.Add("    Range " + N(pass.FogStart) + ", " + N(pass.FogEnd));
+            if (lines.Count == 2) return;
+            lines.Add("}");
+            pt.States.Add(string.Join("\n", lines));
         }
 
         /// <summary>
@@ -2852,7 +2847,7 @@ namespace ShaderRipper.Game
         /// zeros, invariant decimal separator.
         /// </summary>
         private static string N(float f) =>
-            f.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+            f.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
 
         /// <summary>The property reference when the state is property-driven, else the literal.</summary>
         private static string Named(string propertyName, string literal) =>

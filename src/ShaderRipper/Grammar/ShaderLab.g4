@@ -211,6 +211,7 @@ renderStateKey
 
 renderStateValue
     : valueToken
+    | LPAREN valueList RPAREN
     | COMMA
     ;
 

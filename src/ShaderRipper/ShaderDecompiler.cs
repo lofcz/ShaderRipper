@@ -67,6 +67,7 @@ namespace ShaderRipper
         public string Name = "";
 
         public string Fallback = "";
+        public bool DisableNoSubshadersMessage;
         public string CustomEditor = "";
 
         /// <summary>The shader's <c>m_KeywordNames</c> table, indexed by keyword id.</summary>
@@ -136,7 +137,7 @@ namespace ShaderRipper
         public float StencilRef, StencilReadMask = 255, StencilWriteMask = 255;
         public string StencilRefName = "", StencilReadMaskName = "", StencilWriteMaskName = "";
 
-        public int FogMode;
+        public int FogMode = -1;
         public bool Lighting;
         public float FogDensity, FogStart, FogEnd;
 
@@ -391,7 +392,8 @@ namespace ShaderRipper
         /// </summary>
         private static Data.Shader ToInternalShader(ShaderModel model)
         {
-            var parsed = new ParsedForm { Name = model.Name, FallbackName = model.Fallback ?? "" };
+            var parsed = new ParsedForm { Name = model.Name, FallbackName = model.Fallback ?? "",
+                DisableNoSubshadersMessage = model.DisableNoSubshadersMessage };
             parsed.CustomEditorName = model.CustomEditor ?? "";
             parsed.KeywordNames.AddRange(model.KeywordNames ?? new List<string>());
             parsed.KeywordFlags.AddRange(model.KeywordFlags ?? new List<int>());

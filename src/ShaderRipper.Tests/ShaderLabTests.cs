@@ -63,6 +63,53 @@ public class ShaderLabCheckTests
     }
 
     [Test]
+    public void WrapPreservesEmptyLabelAndTagsAfterLeadingPass()
+    {
+        var prop = Prop("_Weight", type: 2);
+        prop.Description = "";
+        var sub = new ShaderLab.SubShaderText
+        {
+            Tags = [("Queue", "Transparent")],
+            Passes =
+            [
+                new ShaderLab.PassText { Name = "First", Tags = [("LightMode", "Always")] },
+                new ShaderLab.PassText { Name = "Second", Tags = [("QUEUE", "Transparent")] },
+            ],
+        };
+        string text = ShaderLab.Wrap("Test/Order", "", [sub], [prop]);
+        Assert.That(text, Does.Contain("_Weight (\"\", Float)"));
+        int queue = text.IndexOf("\"Queue\"", StringComparison.Ordinal);
+        Assert.That(queue, Is.GreaterThan(text.IndexOf("\"First\"", StringComparison.Ordinal)));
+        Assert.That(queue, Is.LessThan(text.IndexOf("\"Second\"", StringComparison.Ordinal)));
+        Assert.That(ShaderLab.Check(text), Is.Empty);
+    }
+
+    [Test]
+    public void FogOffIsDistinctFromInheritedFogAndKeepsExplicitZeros()
+    {
+        var pass = new Pass();
+        Assert.That(GameExport.DescribeRenderState(pass).Any(s => s.StartsWith("Fog")), Is.False);
+        pass.FogColor = [0, 0, 0, 0];
+        var partial = new ShaderLab.PassText { States = GameExport.DescribeRenderState(pass) };
+        var shader = ShaderLab.Wrap("Test/Partial", "", [new ShaderLab.SubShaderText { Passes = [partial] }],
+                                    [], disableNoSubshadersMessage: true);
+        Assert.That(shader, Does.Contain("Color (0, 0, 0, 0)").And.Not.Contain("Mode Off"));
+        Assert.That(shader, Does.Contain("Fallback Off"));
+        Assert.That(ShaderLab.Check(shader), Is.Empty);
+        pass.FogColor = null;
+        pass.FogMode = 0;
+        var state = GameExport.DescribeRenderState(pass);
+        Assert.That(state, Does.Contain("Fog\n{\n    Mode Off\n}"));
+        pass.ExplicitFogDensity = pass.ExplicitFogRange = true;
+        pass.FogColor = [0, 0, 0, 0];
+        var draw = new ShaderLab.PassText { States = GameExport.DescribeRenderState(pass) };
+        var sub = new ShaderLab.SubShaderText { Passes = [draw] };
+        string text = ShaderLab.Wrap("Test/Fog", "", [sub], []);
+        Assert.That(text, Does.Contain("Density 0").And.Contain("Range 0, 0").And.Contain("Color (0, 0, 0, 0)"));
+        Assert.That(ShaderLab.Check(text), Is.Empty);
+    }
+
+    [Test]
     public void WrapKeepsUnnamedAndNamedGrabPassesInOrder()
     {
         var sub = new ShaderLab.SubShaderText

@@ -128,7 +128,8 @@ namespace ShaderRipper.Emit
         }
 
         public static string Wrap(string name, string fallback, IReadOnlyList<SubShaderText> subShaders,
-                                  IReadOnlyList<Data.Property> props, string customEditor = null)
+                                  IReadOnlyList<Data.Property> props, string customEditor = null,
+                                  bool disableNoSubshadersMessage = false)
         {
             var sb = new StringBuilder();
             // The header comment is what WarnIfForeign keys on when re-running
@@ -163,9 +164,17 @@ namespace ShaderRipper.Emit
                 foreach (var ss in subShaders)
                 {
                     sb.Append("    SubShader\n    {\n");
-                    if (ss.Tags.Count > 0) sb.Append("        Tags { ").Append(Tags(ss.Tags)).Append(" }\n");
                     if (ss.LOD != 0) sb.Append("        LOD ").Append(ss.LOD).Append('\n');
-                    foreach (var p in ss.Passes) AppendPass(sb, p, seenOriginals);
+                    // Unity copies SubShader tags into following passes. A leading
+                    // pass can precede Tags and intentionally lack those entries.
+                    int tagsAt = ss.Passes.FindIndex(p => p.Kind == ShaderPassKind.Pass &&
+                        ss.Tags.All(t => p.Tags.Any(pt => string.Equals(pt.k, t.k, StringComparison.OrdinalIgnoreCase))));
+                    for (int i = 0; i <= ss.Passes.Count; i++)
+                    {
+                        if (ss.Tags.Count > 0 && i == Math.Max(tagsAt, 0))
+                            sb.Append("        Tags { ").Append(Tags(ss.Tags)).Append(" }\n");
+                        if (i < ss.Passes.Count) AppendPass(sb, ss.Passes[i], seenOriginals);
+                    }
                     foreach (string use in ss.UsePasses)
                         sb.Append("        UsePass \"").Append(use.Replace('"', '_')).Append("\"\n");
                     sb.Append("    }\n");
@@ -174,6 +183,8 @@ namespace ShaderRipper.Emit
 
             if (!string.IsNullOrEmpty(fallback))
                 sb.Append("    Fallback \"").Append(fallback.Replace('"', '_')).Append("\"\n");
+            else if (disableNoSubshadersMessage)
+                sb.Append("    Fallback Off\n");
             sb.Append("}\n");
             return Tidy(sb.ToString());
         }
@@ -231,7 +242,7 @@ namespace ShaderRipper.Emit
                     3 => RangeType(p),
                     _ => "Vector",
                 };
-                string label = string.IsNullOrEmpty(p.Description) ? p.Name : p.Description;
+                string label = p.Description ?? p.Name;
                 // A Float or Range property takes a scalar, a Color or Vector a
                 // four-component tuple, a texture a name and an empty body.  Writing
                 // a tuple for a Float is not valid ShaderLab.
