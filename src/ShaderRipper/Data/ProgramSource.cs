@@ -30,29 +30,26 @@ namespace ShaderRipper.Data
     /// </summary>
     internal static class ProgramSource
     {
-        public static List<(int off, int size)> SlotRanges(byte[] b)
+        private static IEnumerable<(int index, int off, int size)> SlotRanges(byte[] b)
         {
-            var res = new List<(int, int)>();
-            if (b == null || b.Length < 8) return res;
+            if (b == null || b.Length < 8) yield break;
             int cnt = BitConverter.ToInt32(b, 0);
-            if (cnt <= 0 || cnt >= 8192 || 4L + (long)cnt * 12 > b.Length) return res;
+            if (cnt <= 0 || cnt >= 8192 || 4L + (long)cnt * 12 > b.Length) yield break;
             for (int e = 0; e < cnt; e++)
             {
                 int off = BitConverter.ToInt32(b, 4 + e * 12);
                 int size = BitConverter.ToInt32(b, 4 + e * 12 + 4);
                 if (off < 0 || size <= 0 || (long)off + size > b.Length) continue;
-                res.Add((off, size));
+                // A missing slot must not change any later program's pass ownership.
+                yield return (e, off, size);
             }
-            return res;
         }
 
         public static List<ExtractedProgram> Extract(byte[] payload)
         {
             var res = new List<ExtractedProgram>();
-            var slots = SlotRanges(payload);
-            for (int i = 0; i < slots.Count; i++)
+            foreach (var (i, off, size) in SlotRanges(payload))
             {
-                var (off, size) = slots[i];
                 var (fmt, at) = BlobFormatDetect.FindProgram(payload, off, off + size);
                 if (fmt == BlobFormat.Unknown) continue;
 

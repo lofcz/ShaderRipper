@@ -67,6 +67,15 @@ public class BlobFormatDetectTests
     }
 
     [Test]
+    public void EmptyAndInvalidSlotsDoNotRenumberFollowingPrograms()
+    {
+        var source = Ascii("#version 430\nvoid main(){}");
+        var payload = Bytes(3, 0, 0, 0, 0xffffffff, 7, 0, 40, (uint)source.Length, 0)
+            .Concat(source).ToArray();
+        Assert.That(ProgramSource.Extract(payload).Single().BlobIndex, Is.EqualTo(2));
+    }
+
+    [Test]
     public void GlslUnframedSlotCannotReadLengthFromPreviousSlot()
     {
         var source = Ascii("#version 430\nvoid main(){}");
