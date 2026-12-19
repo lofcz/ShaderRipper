@@ -707,13 +707,6 @@ namespace ShaderRipper.Emit
             ["bitfieldReverse"] = string.Concat(new[] { "", "2", "3", "4" }.Select(suffix =>
                 $"int{suffix} _sri_bitfieldReverse(int{suffix} value) {{ return asint(reversebits(asuint(value))); }}\n" +
                 $"uint{suffix} _sri_bitfieldReverse(uint{suffix} value) {{ return reversebits(value); }}\n")) + "\n",
-            ["atomicAdd"] =
-                "uint _sri_atomicAdd(inout uint dest, uint value)\n" +
-                "{\n    uint original;\n    InterlockedAdd(dest, value, original);\n" +
-                "    return original;\n}\n\n" +
-                "int _sri_atomicAdd(inout int dest, int value)\n" +
-                "{\n    int original;\n    InterlockedAdd(dest, value, original);\n" +
-                "    return original;\n}\n\n",
         };
 
         private static string MixHelpers()
@@ -1167,7 +1160,7 @@ namespace ShaderRipper.Emit
                 if (h.compoundStatement() != null)
                     foreach (var st in h.compoundStatement().statement())
                     {
-                        string text = FinishStatement(Render(st)?.Trim());
+                        string text = Render(st)?.Trim();
                         if (string.IsNullOrEmpty(text)) continue;
                         foreach (var line in text.Split('\n'))
                         {
@@ -1412,7 +1405,7 @@ namespace ShaderRipper.Emit
                 int depth = 1;   // 1 = inside the function's own body
                 foreach (var st in statements)
                 {
-                    string text = FinishStatement(Render(st)?.Trim());
+                    string text = Render(st)?.Trim();
                     if (string.IsNullOrEmpty(text)) continue;
                     foreach (var line in text.Split('\n'))
                     {
@@ -1557,7 +1550,7 @@ namespace ShaderRipper.Emit
                 }
                 else if (child is ITerminalNode tn)
                 {
-                    string t = TokenText(tn.Symbol);
+                    string t = TokenText(tn.Symbol, ctx);
                     if (t != null) edits.Add(new Edit(tn.Symbol.StartIndex, tn.Symbol.StopIndex, t));
                 }
             }
@@ -1576,79 +1569,125 @@ namespace ShaderRipper.Emit
             return text;
         }
 
-        /// <summary>
-        /// GLSL's atomic add returns the old value as an expression; HLSL's
-        /// InterlockedAdd is a statement with an out parameter.  A helper taking
-        /// the destination by reference cannot do it: fxc rejects a dynamically
-        /// indexed buffer element as an inout argument ("out parameters require
-        /// l-value arguments").  The call is therefore expanded in place -- a
-        /// block-scoped scratch local receives the old value, and the assignment
-        /// that fed on the call reads it.
-        /// </summary>
-        private string FinishStatement(string text)
+        // InterlockedAdd writes its previous value through an output parameter.
+        // Keep the scratch and operation in the original statement's control scope.
+        private readonly Dictionary<GlslParser.FunctionCallContext, string> _atomicResults = new();
+        private HashSet<string> _reservedIdentifiers;
+
+        private static GlslParser.TranslationUnitContext Unit(ParserRuleContext node)
         {
-            const string mark = "_sri_atomicAdd(";
-            if (text == null || !text.Contains(mark, StringComparison.Ordinal)) return text;
-            // A statement can hold more than one call (both sides of a ?:, two
-            // element writes) -- each one is expanded until none is left.
-            while (text.Contains(mark, StringComparison.Ordinal))
+            while (node.Parent is ParserRuleContext parent) node = parent;
+            return (GlslParser.TranslationUnitContext)node;
+        }
+
+        private string AtomicScratch(ParserRuleContext node)
+        {
+            if (_reservedIdentifiers == null)
             {
-                int at = text.IndexOf(mark, StringComparison.Ordinal);
-            int depth = 0, end = -1;
-            for (int i = at + mark.Length - 1; i < text.Length; i++)
-            {
-                if (text[i] == '(') depth++;
-                else if (text[i] == ')')
+                _reservedIdentifiers = new(StringComparer.Ordinal);
+                var pending = new Stack<IParseTree>();
+                pending.Push(Unit(node));
+                while (pending.TryPop(out var child))
                 {
-                    if (--depth == 0) { end = i; break; }
+                    if (child is ITerminalNode { Symbol.Type: GlslLexer.IDENT } id)
+                    {
+                        _reservedIdentifiers.Add(id.GetText());
+                        _reservedIdentifiers.Add(Identifier(id.GetText()) ?? id.GetText());
+                    }
+                    else for (int i = 0; i < child.ChildCount; ++i) pending.Push(child.GetChild(i));
                 }
             }
-            if (end < 0) return text;
-            string args = text[(at + mark.Length)..end];
-            int comma = -1; depth = 0;
-            for (int i = 0; i < args.Length; i++)
-            {
-                char c = args[i];
-                if (c == '(' || c == '[') depth++;
-                else if (c == ')' || c == ']') depth--;
-                else if (c == ',' && depth == 0) { comma = i; break; }
-            }
-            if (comma < 0) return text;
-            string dest = args[..comma].Trim();
-            string value = args[(comma + 1)..].Trim();
+            string stem = "_sri_old";
+            string name = stem;
+            for (int i = 1; !_reservedIdentifiers.Add(name); ++i) name = stem + i;
+            return name;
+        }
 
-            string head = text[..at];
-            int eq = head.LastIndexOf('=');
-            bool assign = eq > 0 && head[eq - 1] != '<' && head[eq - 1] != '>' &&
-                          head[eq - 1] != '!' && head[eq - 1] != '=';
-            string tail = text[(end + 1)..].Trim();
-            if (!assign)
+        private static string DeclaredType(GlslFlow.Expr expression)
+        {
+            if (expression is GlslFlow.Index index) return DeclaredType(index.Receiver);
+            var unit = Unit(expression.Node);
+            if (expression is GlslFlow.Member field)
             {
-                // Result discarded: the plain two-argument statement is all it takes.
-                if (!tail.StartsWith(");", StringComparison.Ordinal)) return text;
-                text = $"InterlockedAdd({dest}, {value});" + tail[2..];
-                continue;
+                var receiver = DeclaredType(field.Receiver);
+                if (field.Field.Length == 1 && "xyzwrgbastpq".Contains(field.Field[0]))
+                {
+                    if (receiver is "uvec2" or "uvec3" or "uvec4") return "uint";
+                    if (receiver is "ivec2" or "ivec3" or "ivec4") return "int";
+                }
+                var structure = unit.externalItem().Select(i => i.declaration()).OfType<GlslParser.StructDeclContext>()
+                    .FirstOrDefault(d => d.IDENT(0).GetText() == receiver);
+                return MemberType(structure?.structBody(), field.Field);
             }
-            if (!System.Text.RegularExpressions.Regex.IsMatch(tail, @"^\)+;$")) return text;
-            // The renderer may have wrapped the call in casts (`(int)(`); whatever
-            // numeric cast it chose applies to the scratch value too.
-            string mid = head[(eq + 1)..];
-            string cast = System.Text.RegularExpressions.Regex.Match(
-                mid, @"\(\s*(int|uint)\s*\)").Value;
-            text = "{\n    uint _sri_old = 0;\n" +
-                   $"    InterlockedAdd({dest}, {value}, _sri_old);\n" +
-                   $"    {head[..eq].TrimEnd()} = {cast}_sri_old;\n}}" + tail[2..];
+            if (expression is not GlslFlow.Variable variable) return null;
+            if (GlslBindings.Lookup(variable.Node, variable.Name) is { } binding)
+                return binding.Type.typeSpecifier().Start.Text;
+            foreach (var item in unit.externalItem())
+            {
+                if (item.declaration() is GlslParser.VariableDeclContext decl &&
+                    decl.declaratorList().declarator().Any(d => d.IDENT().GetText() == variable.Name))
+                    return decl.fullySpecifiedType().typeSpecifier().Start.Text;
+                if (item.declaration() is GlslParser.InterfaceBlockContext block &&
+                    MemberType(block.structBody(), variable.Name) is { } memberType) return memberType;
             }
-            return text;
+            return null;
+
+            static string MemberType(GlslParser.StructBodyContext body, string name) =>
+                body?.structMember().FirstOrDefault(member => member.structDeclaratorList().structDeclarator()
+                    .Any(decl => decl.IDENT().GetText() == name))?.fullySpecifiedType().typeSpecifier().Start.Text;
+        }
+
+        private string AtomicStatement(GlslParser.SimpleStatementContext statement)
+        {
+            var expression = statement.expression();
+            var declaration = statement.declaration() as GlslParser.VariableDeclContext;
+            ParserRuleContext value;
+            bool discarded = false;
+            if (expression?.assignmentExpression() is [GlslParser.AssignExprContext assignment])
+                value = assignment.assignmentExpression();
+            else if (declaration?.declaratorList().declarator() is [var variable] &&
+                variable.initializer()?.assignmentExpression() is { } initializer) value = initializer;
+            else if (expression?.assignmentExpression() is [var single])
+            {
+                value = single;
+                discarded = true;
+            }
+            else return null;
+
+            var expr = GlslFlow.Read(value);
+            while (expr is GlslFlow.Call { Name: "uint" or "int" or "float", Args: [var operand] }) expr = operand;
+            if (expr is not GlslFlow.Call { Name: "atomicAdd", Args: [var destination, _] } call ||
+                _helpers.Any(helper => helper.IDENT().GetText() == call.Name)) return null;
+            var arguments = Arguments(call.Syntax);
+            string target = Render(arguments[0]), increment = Render(arguments[1]);
+            if (discarded) return $"InterlockedAdd({target}, {increment});";
+
+            string type = DeclaredType(destination);
+            if (type is not ("uint" or "int"))
+                throw new NotSupportedException("Unable to resolve the integer type of an atomicAdd destination.");
+            string old = AtomicScratch(call.Syntax);
+            _atomicResults[call.Syntax] = old;
+            string result;
+            try { result = Render(statement); }
+            finally { _atomicResults.Remove(call.Syntax); }
+
+            string sequence = $"{type} {old};\nInterlockedAdd({target}, {increment}, {old});\n{result}";
+            // A declaration must remain visible to later statements in the same scope.
+            bool blockDeclaration = declaration != null && statement.Parent.Parent is
+                GlslParser.CompoundStatementContext or GlslParser.SwitchBodyContext;
+            return blockDeclaration ? sequence : "{\n" + sequence + "\n}";
         }
 
         private string Custom(ParserRuleContext ctx)
         {
             switch (ctx)
             {
+                case GlslParser.SimpleStmtContext simple:
+                    return AtomicStatement(simple.simpleStatement());
                 case GlslParser.IndexExprContext access:
                 {
-                    if (GlslFlow.Read(access.postfixExpression()) is not GlslFlow.Variable symbol) return null;
+                    if (GlslFlow.Read(access.postfixExpression()) is not GlslFlow.Variable symbol ||
+                        GlslBindings.IsLocal(symbol.Node, symbol.Name)) return null;
                     string name = Identifier(symbol.Name) ?? symbol.Name;
                     bool packed = _packedMatrixArrays.Contains(name);
                     if (!packed && !_matrixColumns.Contains(name)) return null;
@@ -1661,9 +1700,9 @@ namespace ShaderRipper.Emit
                     return packed ? $"transpose({name}[({index}) / 4])[({index}) % 4]"
                                   : $"transpose({name})[{index}]";
                 }
-                case GlslParser.NamedCallContext nc: return Call(nc.IDENT().GetText(), Args(nc.functionArgumentList()));
-                case GlslParser.ConstructorCallContext cc:
-                    return Ctor(Render(cc.typeSpecifierNonArray()), Args(cc.functionArgumentList()));
+                case GlslParser.FunctionCallContext function:
+                    if (_atomicResults.TryGetValue(function, out var old)) return old;
+                    return Call((GlslFlow.Call)GlslFlow.Read(function));
                 // GLSL `return;` hands back whatever was written to the outputs;
                 // HLSL has to name it, or the compiler rejects the path (X3507).
                 case GlslParser.ReturnStmtContext r when r.expression() == null:
@@ -1672,31 +1711,29 @@ namespace ShaderRipper.Emit
             }
         }
 
-        private List<string> Args(GlslParser.FunctionArgumentListContext a)
-        {
-            var res = new List<string>();
-            var list = a?.assignmentExpression();
-            if (list == null) return res;
-            foreach (var e in list) res.Add(Render(e));
-            return res;
-        }
+        private static GlslParser.AssignmentExpressionContext[] Arguments(GlslParser.FunctionCallContext function) =>
+            function switch
+            {
+                GlslParser.NamedCallContext named => named.functionArgumentList()?.assignmentExpression() ?? [],
+                GlslParser.ConstructorCallContext ctor => ctor.functionArgumentList()?.assignmentExpression() ?? [],
+                _ => []
+            };
 
-        private string Ctor(string type, List<string> args)
+        private string Call(GlslFlow.Call call)
         {
-            string mapped = MapType(type);
-            if (!BuiltinTypes.Contains(mapped)) return Call(type, args);
-            if (args.Count == 1 && (mapped.StartsWith("float") || mapped.StartsWith("int")
-                                    || mapped.StartsWith("uint") || mapped.StartsWith("bool")))
-                return $"({mapped})({args[0]})";
-            return null;
-        }
-
-        /// <summary>
-        /// Calls: sampling and the GLSL spellings HLSL does not have.  Everything
-        /// else keeps its name and arguments.
-        /// </summary>
-        private string Call(string name, List<string> args)
-        {
+            string name = call.Name;
+            if (_helpers.Any(helper => helper.IDENT().GetText() == name)) return null;
+            if (name == "atomicAdd")
+                throw new NotSupportedException("atomicAdd requires a standalone operation, assignment or initializer.");
+            var args = Arguments(call.Syntax).Select(Render).ToList();
+            string mapped = MapType(name);
+            if (BuiltinTypes.Contains(mapped))
+            {
+                if (args.Count == 1 && (mapped.StartsWith("float", StringComparison.Ordinal) ||
+                    mapped.StartsWith("int", StringComparison.Ordinal) || mapped.StartsWith("uint", StringComparison.Ordinal) ||
+                    mapped.StartsWith("bool", StringComparison.Ordinal))) return $"({mapped})({args[0]})";
+                return null;
+            }
             if (args.Count == 1)
             {
                 string value = args[0];
@@ -1705,10 +1742,10 @@ namespace ShaderRipper.Emit
                     case "not": return $"(!({value}))";
                     case "bitCount": return $"asint(countbits(asuint({value})))";
                     case "findLSB": return $"asint(firstbitlow(asuint({value})))";
-                    case "findMSB": return $"asint(firstbithigh({TypedIntegerLiteral(value)}))";
+                    case "findMSB": return $"asint(firstbithigh({TypedIntegerLiteral(call.Args[0], value)}))";
                     case "bitfieldReverse":
                         _synthHelpers.Add(name);
-                        return $"_sri_bitfieldReverse({TypedIntegerLiteral(value)})";
+                        return $"_sri_bitfieldReverse({TypedIntegerLiteral(call.Args[0], value)})";
                 }
             }
             if ((name == "mod" && args.Count == 2) || (name == "mix" && args.Count == 3))
@@ -1722,22 +1759,24 @@ namespace ShaderRipper.Emit
                 "texture1DLod" or "texture2DLod" or "texture3DLod" or "textureCubeLod" => "textureLod",
                 _ => name,
             };
-            if ((name == "texture" && args.Count == 2 || name == "textureLod" && args.Count == 3)
-                && _samplerKind.TryGetValue(args[0], out string comparison) && IsShadow(comparison))
+            string texture = null;
+            if (call.Args.FirstOrDefault() is GlslFlow.Variable symbol && !GlslBindings.IsLocal(symbol.Node, symbol.Name))
+                texture = Identifier(symbol.Name) ?? symbol.Name;
+            if (texture != null && (name == "texture" && args.Count == 2 || name == "textureLod" && args.Count == 3)
+                && _samplerKind.TryGetValue(texture, out string comparison) && IsShadow(comparison))
             {
-                if (name == "textureLod" && (!double.TryParse(args[2], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out double lod) || lod != 0))
+                if (name == "textureLod" && !ZeroLod(call.Args[2]))
                     throw new NotSupportedException("A comparison sample with nonzero or dynamic LOD cannot use SampleCmpLevelZero.");
                 string method = name == "textureLod" ? "SampleCmpLevelZero" : "SampleCmp";
                 string position = comparison == "sampler2DShadow" ? "xy" : "xyz";
                 string depth = comparison == "sampler2DShadow" ? "z" : "w";
-                string binding = ShadowBinding(args[0]);
+                string binding = ShadowBinding(texture);
                 return $"{binding}.{method}(sampler{binding}, ({args[1]}).{position}, ({args[1]}).{depth})";
             }
-            if (name is "texture" && args.Count is 2 or 3 && _samplers.Contains(args[0]))
+            if (name is "texture" && args.Count is 2 or 3 && texture != null && _samplers.Contains(texture))
             {
-                string sampler = args[0];
-                string coord = SampleCoord(sampler, args[1]);
+                string sampler = texture;
+                string coord = SampleCoord(sampler, call.Args[1], args[1]);
                 // Three arguments is GLSL's fragment-only bias form, which is what
                 // URP's SAMPLE_TEXTURE2D_BIAS macro expands to:
                 // `texture(_BaseMap, uv, _GlobalMipBias.x)`.  HLSL has no `texture`
@@ -1760,13 +1799,13 @@ namespace ShaderRipper.Emit
             // `any(v)` / `all(v)` exist in HLSL under the same names and take the
             // same argument, so they pass through unchanged.
 
-            if (name == "textureLod" && args.Count == 3)
-                return $"{args[0]}.SampleLevel({SamplerOf(args[0])}, {SampleCoord(args[0], args[1])}, {args[2]})";
+            if (name == "textureLod" && args.Count == 3 && texture != null && _samplers.Contains(texture))
+                return $"{texture}.SampleLevel({SamplerOf(texture)}, {SampleCoord(texture, call.Args[1], args[1])}, {args[2]})";
 
-            if (args.Count > 0 && _samplerKind.TryGetValue(args[0], out string kind) &&
+            if (texture != null && _samplerKind.TryGetValue(texture, out string kind) &&
                 TextureShapes.TryGetValue(kind, out var shape))
             {
-                string sampler = args[0];
+                string sampler = texture;
                 switch (name)
                 {
                     case "textureSize" when args.Count == (shape.Mipmapped ? 2 : 1):
@@ -1785,13 +1824,13 @@ namespace ShaderRipper.Emit
                         return $"{sampler}.Load(int{shape.Dimensions + 1}({args[1]}, {args[2]}), {args[3]})";
                     case "textureGrad" when shape.Mipmapped && args.Count == 4:
                     case "textureGradOffset" when shape.Offsets && args.Count == 5:
-                        return $"{sampler}.SampleGrad({SamplerOf(sampler)}, {SampleCoord(sampler, args[1])}, {string.Join(", ", args.Skip(2))})";
+                        return $"{sampler}.SampleGrad({SamplerOf(sampler)}, {SampleCoord(sampler, call.Args[1], args[1])}, {string.Join(", ", args.Skip(2))})";
                     case "textureOffset" when shape.Offsets && args.Count == 3:
-                        return $"{sampler}.Sample({SamplerOf(sampler)}, {SampleCoord(sampler, args[1])}, {args[2]})";
+                        return $"{sampler}.Sample({SamplerOf(sampler)}, {SampleCoord(sampler, call.Args[1], args[1])}, {args[2]})";
                     case "textureOffset" when shape.Offsets && args.Count == 4:
-                        return $"{sampler}.SampleBias({SamplerOf(sampler)}, {SampleCoord(sampler, args[1])}, {args[3]}, {args[2]})";
+                        return $"{sampler}.SampleBias({SamplerOf(sampler)}, {SampleCoord(sampler, call.Args[1], args[1])}, {args[3]}, {args[2]})";
                     case "textureLodOffset" when shape.Offsets && args.Count == 4:
-                        return $"{sampler}.SampleLevel({SamplerOf(sampler)}, {SampleCoord(sampler, args[1])}, {args[2]}, {args[3]})";
+                        return $"{sampler}.SampleLevel({SamplerOf(sampler)}, {SampleCoord(sampler, call.Args[1], args[1])}, {args[2]}, {args[3]})";
                 }
             }
 
@@ -1811,26 +1850,32 @@ namespace ShaderRipper.Emit
                 return $"_sri_bitfieldExtract({args[0]}, {args[1]}, {args[2]})";
             }
 
-            // GLSL's atomic add returns the OLD value; HLSL's InterlockedAdd only
-            // does through its out overload, which the helper wraps.  `inout`
-            // keeps the resource element an lvalue at the call site.
-            if (name == "atomicAdd" && args.Count == 2)
-            {
-                _synthHelpers.Add("atomicAdd");
-                return $"_sri_atomicAdd({args[0]}, {args[1]})";
-            }
-
             return null;
         }
 
-        private static readonly System.Text.RegularExpressions.Regex IntegerLiteral =
-            new(@"^[+-]?(?:0[xX][0-9a-fA-F]+|\d+)([uU])?$");
-
-        private static string TypedIntegerLiteral(string expression)
+        private static GlslFlow.Expr Magnitude(GlslFlow.Expr value)
         {
-            var match = IntegerLiteral.Match(expression);
-            if (!match.Success) return expression;
-            return match.Groups[1].Success ? $"uint({expression})" : $"int({expression})";
+            while (value is GlslFlow.Unary { Op: GlslLexer.PLUS or GlslLexer.DASH } unary)
+                value = unary.Operand;
+            return value;
+        }
+
+        private static string TypedIntegerLiteral(GlslFlow.Expr value, string rendered) => Magnitude(value) switch
+        {
+            GlslFlow.Literal { Token.Type: GlslLexer.UINTCONSTANT } => $"uint({rendered})",
+            GlslFlow.Literal { Token.Type: GlslLexer.INTCONSTANT } => $"int({rendered})",
+            _ => rendered
+        };
+
+        private static bool ZeroLod(GlslFlow.Expr value)
+        {
+            var magnitude = Magnitude(value);
+            if (GlslSource.Integer(magnitude, out int number)) return number == 0;
+            if (magnitude is not GlslFlow.Literal { Token.Type: GlslLexer.FLOATCONSTANT } literal) return false;
+            var digits = literal.Token.Text.AsSpan();
+            if (digits[^1] is 'f' or 'F') digits = digits[..^1];
+            return double.TryParse(digits, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double result) && result == 0;
         }
 
         private readonly record struct TextureShape(string ObjectType, int Dimensions,
@@ -1875,9 +1920,6 @@ namespace ShaderRipper.Emit
                 : size;
         }
 
-        private static readonly System.Text.RegularExpressions.Regex Swizzle =
-            new(@"^(\w[\w.\[\]]*)\.([xyzw]+)$", System.Text.RegularExpressions.RegexOptions.Compiled);
-
         /// <summary>
         /// Narrow a GLSL sample coordinate to the width an HLSL texture object takes,
         /// keeping the components the payload actually selected.
@@ -1890,27 +1932,24 @@ namespace ShaderRipper.Emit
         /// unknown (one the include chain declared) is left alone rather than
         /// guessed at.
         /// </summary>
-        private string SampleCoord(string sampler, string coord)
+        private string SampleCoord(string sampler, GlslFlow.Expr expression, string rendered)
         {
-            if (!_samplerKind.TryGetValue(sampler, out string kind)) return coord;
-            if (kind is not ("sampler2D" or "sampler2DArray")) return coord;
-            return kind == "sampler2DArray"
-                ? NarrowCoord(coord, 3, "xyz")   // (u, v, slice)
-                : NarrowCoord(coord, 2, "xy");
-        }
-
-        /// <summary>
-        /// A swizzle the payload wrote IS the sample position, so keep it.  Only a
-        /// vector-wide coordinate with no swizzle, or one wider than the texture
-        /// accepts, is trimmed; `uv.zw` must never become `uv.xy`.
-        /// </summary>
-        private static string NarrowCoord(string coord, int width, string full)
-        {
-            var m = Swizzle.Match(coord);
-            if (!m.Success) return $"({coord}).{full}";
-            string sw = m.Groups[2].Value;
-            string keep = sw.Length > width ? sw.Substring(0, width) : sw;
-            return $"({m.Groups[1].Value}).{keep}";
+            if (!_samplerKind.TryGetValue(sampler, out string kind) ||
+                kind is not ("sampler2D" or "sampler2DArray")) return rendered;
+            string lanes = kind == "sampler2DArray" ? "xyz" : "xy";
+            // A struct member can itself be called xyzw. Strip a selector only
+            // when the receiver is known to be a vector.
+            if (expression is GlslFlow.Member field && field.Field.Length <= 4 &&
+                DeclaredType(field.Receiver) is "vec2" or "vec3" or "vec4")
+            {
+                string alphabet = new[] { "xyzw", "rgba", "stpq" }.FirstOrDefault(set => field.Field.All(set.Contains));
+                if (alphabet != null)
+                {
+                    string swizzle = string.Concat(field.Field.Take(lanes.Length).Select(c => "xyzw"[alphabet.IndexOf(c)]));
+                    return $"({Render(field.Receiver.Node)}).{swizzle}";
+                }
+            }
+            return $"({rendered}).{lanes}";
         }
 
         /// <summary>
@@ -1925,7 +1964,7 @@ namespace ShaderRipper.Emit
             : IncludeDeclared.Contains(tex) || ProbeVolume.ContainsKey(tex) ? "sampler" + tex
             : "sampler_" + tex;
 
-        private string TokenText(IToken t)
+        private string TokenText(IToken t, ParserRuleContext context)
         {
             switch (t.Type)
             {
@@ -1944,7 +1983,12 @@ namespace ShaderRipper.Emit
                 case GlslLexer.MAT2: return "float2x2";
                 case GlslLexer.MAT3: return "float3x3";
                 case GlslLexer.MAT4: return "float4x4";
-                case GlslLexer.IDENT: return Identifier(t.Text);
+                case GlslLexer.IDENT:
+                    if (context is GlslParser.FieldSelectorContext or GlslParser.DeclaratorContext or
+                        GlslParser.ParameterDeclarationContext or GlslParser.StructDeclaratorContext) return null;
+                    if (context is GlslParser.IdentifierContext && GlslBindings.IsLocal(context, t.Text)) return null;
+                    if (_helpers.Any(helper => helper.IDENT().GetText() == t.Text)) return null;
+                    return Identifier(t.Text);
                 default: return null;
             }
         }
@@ -1984,7 +2028,8 @@ namespace ShaderRipper.Emit
                 if (s.StartsWith("SV_Target", StringComparison.Ordinal))
                 {
                     string idx = s["SV_Target".Length..];
-                    return idx.Length == 0 ? "o0" : "o" + idx;
+                    if (idx.AsSpan().IndexOfAnyExceptInRange('0', '9') < 0)
+                        return idx.Length == 0 ? "o0" : "o" + idx;
                 }
             }
             if (s.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal)) return s["hlslcc_mtx4x4".Length..];
