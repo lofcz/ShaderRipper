@@ -43,17 +43,23 @@ namespace ShaderRipper.Resolve
             public List<Member> Members = new();
         }
 
-        private static readonly List<Layout> _all = new();
+        // Publish only complete tables. Readers retain their own snapshot across
+        // a reload, so a resolver can never enumerate a partially filled list.
+        private sealed record Table(string Path, Layout[] Layouts);
+        private static readonly object LoadGate = new();
+        private static volatile Table _current;
 
-        /// <summary>True once the table has been looked for, so a host that never
-        /// calls <see cref="Load"/> still gets the embedded one.</summary>
-        private static bool _loaded;
+        private static Table Snapshot()
+        {
+            if (_current is { } ready) return ready;
+            lock (LoadGate) return _current ??= Read(null) ?? new Table(null, []);
+        }
 
         /// <summary>The one table file, embedded as <c>Resources/data/tmp_layouts.json</c>.</summary>
         private const string FileName = "tmp_layouts.json";
 
-        public static int Count => _all.Count;
-        public static string ResolvedDir { get; private set; }
+        public static int Count => _current?.Layouts.Length ?? 0;
+        public static string ResolvedDir => _current?.Path;
 
         /// <summary>On by default: every layout is checked against the <c>dcl</c> row
         /// count and the name table.</summary>
@@ -61,18 +67,26 @@ namespace ShaderRipper.Resolve
 
         public static int Load(string dir = null)
         {
-            _loaded = true;
-            _all.Clear();
+            lock (LoadGate)
+            {
+                var table = Read(dir);
+                _current = table ?? new Table(null, []);
+                return table?.Layouts.Length ?? -1;
+            }
+        }
+
+        private static Table Read(string dir)
+        {
+            var layouts = new List<Layout>();
             string path = ResolveFile(dir);
-            if (path == null) return -1;
-            ResolvedDir = path;
+            if (path == null) return null;
 
             try
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
                 if (!doc.RootElement.TryGetProperty("layouts", out var arr) ||
                     arr.ValueKind != System.Text.Json.JsonValueKind.Array)
-                    return -1;
+                    return null;
 
                 foreach (var e in arr.EnumerateArray())
                 {
@@ -91,11 +105,11 @@ namespace ShaderRipper.Resolve
                                 Name = m.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
                                 Offset = m.TryGetProperty("offset", out var o) ? o.GetInt32() : 0,
                             });
-                    if (lay.Rows > 0 && lay.Members.Count > 0) _all.Add(lay);
+                    if (lay.Rows > 0 && lay.Members.Count > 0) layouts.Add(lay);
                 }
             }
-            catch { return -1; }
-            return _all.Count;
+            catch { return null; }
+            return new Table(path, layouts.ToArray());
         }
 
         private static int Comps(string type) => type switch
@@ -120,15 +134,15 @@ namespace ShaderRipper.Resolve
             if (!Enabled) return null;
             // An embedder has no command line to load from, so the lookup happens on
             // first use against the files the library itself carries.
-            if (!_loaded) Load();
-            if (_all.Count == 0) return null;
+            var layouts = Snapshot().Layouts;
+            if (layouts.Length == 0) return null;
             if (declaredRows <= 0 || readRows == null || readRows.Count == 0) return null;
 
             var known = new HashSet<string>(nameTable ?? Array.Empty<string>(), StringComparer.Ordinal);
 
             Layout best = null;
             int bestScore = 0;
-            foreach (var lay in _all)
+            foreach (var lay in layouts)
             {
                 if (lay.Rows < declaredRows || lay.Members.Count == 0) continue;
 
@@ -223,7 +237,7 @@ namespace ShaderRipper.Resolve
         /// <summary>Why <see cref="Match"/> returned null (diagnostics only).</summary>
         public static string DebugWhy(int rows, ICollection<string> nameTable, SortedSet<int> readRows)
         {
-            var same = _all.Where(l => l.Rows >= rows).ToList();
+            var same = Snapshot().Layouts.Where(l => l.Rows >= rows).ToList();
             if (same.Count == 0) return $"no layout with >= {rows} rows";
             string s = string.Join(" | ", same.Select(l =>
             {
