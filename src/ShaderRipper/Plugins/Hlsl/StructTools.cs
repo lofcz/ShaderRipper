@@ -207,14 +207,13 @@ namespace ShaderRipper.Plugins.Hlsl
         public static InterfaceMerge MergeInterface(string vertex, string fragment,
             string vertexOutput, string pixelInput, string mergedName = "v2f",
             string parameter = "stage_input") =>
-            Merge(vertex, fragment, vertexOutput, pixelInput, mergedName, null, null);
+            Merge(HlslTree.Parse(vertex), HlslTree.Parse(fragment), vertexOutput, pixelInput, mergedName, null, null);
 
         // A combined program shares the vertex declaration and may need a distinct pixel output type.
-        internal static InterfaceMerge Merge(string vertex, string fragment, string vertexOutput,
+        internal static InterfaceMerge Merge(HlslTree.Document vs, HlslTree.Document ps, string vertexOutput,
             string pixelInput, string mergedName, string pixelOutput, string outputName)
         {
-            var vs = HlslTree.Parse(vertex);
-            var ps = HlslTree.Parse(fragment);
+            string vertex = vs.Source;
             var vsOut = HlslSyntax.Structure(vs, vertexOutput);
             var psIn = HlslSyntax.Structure(ps, pixelInput);
             var output = pixelOutput == null ? null : HlslSyntax.Structure(ps, pixelOutput);
@@ -246,8 +245,11 @@ namespace ShaderRipper.Plugins.Hlsl
             string merged = vertex[vsOut.Start.StartIndex..head.StartIndex] + mergedName +
                 vertex[(head.StopIndex + 1)..(vsOut.Stop.StopIndex + 1)];
             string vsText = HlslSyntax.RewriteInterface(vs, vsOut, mergedName, merged);
+            var comments = ps.Tokens.GetTokens().Where(token =>
+                token.TokenIndex > psIn.Start.TokenIndex && token.TokenIndex < psIn.Stop.TokenIndex &&
+                token.Type is HlslLexer.LINE_COMMENT or HlslLexer.BLOCK_COMMENT).Select(token => token.Text + "\n");
             string psText = HlslSyntax.RewriteInterface(ps, psIn, mergedName,
-                output == null ? merged : "", rename, output, outputName);
+                string.Concat(comments) + (output == null ? merged : ""), rename, output, outputName);
 
             return new InterfaceMerge
             {

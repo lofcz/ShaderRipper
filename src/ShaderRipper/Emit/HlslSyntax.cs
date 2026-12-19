@@ -16,18 +16,20 @@ internal sealed class HlslEdits(string source)
     public void Replace(IToken token, string text) => Replace(token.StartIndex, token.StopIndex + 1, text);
     public void Replace(ParserRuleContext node, string text) => Replace(node.Start.StartIndex, node.Stop.StopIndex + 1, text);
 
-    public string Apply()
+    public string Apply() => Apply(0, source.Length);
+
+    public string Apply(int start, int end)
     {
-        if (edits.Count == 0) return source;
-        var result = new StringBuilder(source.Length);
-        int next = 0;
+        if (edits.Count == 0) return source[start..end];
+        var result = new StringBuilder(end - start);
+        int next = start;
         foreach (var edit in edits.OrderBy(e => e.Start).ThenBy(e => e.End))
         {
             if (next > edit.Start) throw new InvalidOperationException("Overlapping HLSL edits");
             result.Append(source, next, edit.Start - next).Append(edit.Text);
             next = edit.End;
         }
-        return result.Append(source, next, source.Length - next).ToString();
+        return result.Append(source, next, end - next).ToString();
     }
 }
 

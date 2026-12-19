@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using Antlr4.Runtime;
 using Data = ShaderRipper.Data;
 
@@ -26,13 +25,8 @@ namespace ShaderRipper.Emit
     {
         // Register numbers are needed for merging stages and restoring names.
         // Leave slot assignment to the compiler once those steps are complete.
-        private static readonly Regex RegisterBinding = new(
-            @"[ \t]*:\s*register\s*\(\s*[btsuc]\d+\s*(?:,\s*space\d+\s*)?\)",
-            RegexOptions.CultureInvariant);
-
         internal static string WithoutRegisterBindings(string text) =>
-            text != null && text.Contains("register", StringComparison.Ordinal)
-                ? RegisterBinding.Replace(text, "") : text;
+            text == null ? null : HlslDeclarations.WithoutRegisters(HlslTree.Parse(text));
 
         /// <summary>
         /// Write each pass's original program text into the <c>.shader</c> as a
@@ -406,13 +400,14 @@ namespace ShaderRipper.Emit
             // kernel for from this line, and a UAV-using program was being built as
             // ps_4_0 ("the target doesn't support UAVs") when the pragma sat after
             // the entry points.
-            AppendTarget(sb, p, merged);
+            var program = HlslDeclarations.Analyze(string.Join("\n", merged));
+            AppendTarget(sb, p, program.Model5);
             if (p.Vertex != null) sb.Append("            #pragma vertex ").Append(p.Vertex.Entry).Append('\n');
             else if (synthVertex) sb.Append("            #pragma vertex vert\n");
             if (p.Fragment != null) sb.Append("            #pragma fragment ").Append(p.Fragment.Entry).Append('\n');
             foreach (var line in p.Pragmas) sb.Append("            ").Append(line).Append('\n');
             foreach (var note in p.Notes) sb.Append("            // ").Append(note).Append('\n');
-            foreach (var line in merged) AppendBodyLine(sb, line);
+            foreach (var line in program.Body.Split('\n')) AppendBodyLine(sb, line);
             sb.Append("            ENDHLSL\n");
             AppendOriginals(sb, p, seenOriginals);
             sb.Append("        }\n\n");
@@ -490,7 +485,7 @@ namespace ShaderRipper.Emit
         private static void AppendBodyLine(StringBuilder sb, string line)
         {
             if (line.Length == 0) { sb.Append('\n'); return; }
-            sb.Append("            ").Append(WithoutRegisterBindings(line)).Append('\n');
+            sb.Append("            ").Append(line).Append('\n');
         }
 
         /// <summary>
@@ -501,7 +496,7 @@ namespace ShaderRipper.Emit
         /// fallback for combinations Unity never compiled -- the same shape the
         /// original source had before Unity stripped its variants.
         /// </summary>
-        private static void AppendTarget(StringBuilder sb, PassText p, IEnumerable<string> body = null)
+        private static void AppendTarget(StringBuilder sb, PassText p, bool model5)
         {
             if (p.TargetPragmas != null)
             {
@@ -517,10 +512,7 @@ namespace ShaderRipper.Emit
             // declaration made those programs fail to build -- and the failure is
             // reported as "did not find shader kernel 'frag' to compile", which
             // reads like a missing entry point rather than a wrong target.
-            if (body != null && body.Any(l => l != null &&
-                    (l.Contains("Texture2DMS") || l.Contains("RWByteAddressBuffer")
-                     || l.Contains("RWTexture") || l.Contains("ByteAddressBuffer")
-                     || l.Contains("StructuredBuffer") || l.Contains(".Load("))))
+            if (model5)
                 model = Math.Max(model, 50);
             sb.Append("            #pragma target ").Append(model / 10).Append('.')
               .Append(model % 10).Append('\n');
@@ -544,8 +536,10 @@ namespace ShaderRipper.Emit
             // The chain bodies are whole program texts, so which entry points exist
             // is read off them rather than assumed: a pass can ship only a fragment
             // program (Unity supplies the full-screen vertex) or only a vertex one.
-            bool hasVert = p.Chains.Any(c => c.Bodies.Any(b => DefinesEntry(b, "vert")));
-            bool hasFrag = p.Chains.Any(c => c.Bodies.Any(b => DefinesEntry(b, "frag")));
+            var programs = p.Chains.SelectMany(c => c.Bodies).Select(body => body ?? "")
+                .Distinct(StringComparer.Ordinal).ToDictionary(body => body, HlslDeclarations.Analyze, StringComparer.Ordinal);
+            bool hasVert = programs.Values.Any(program => program.Vertex);
+            bool hasFrag = programs.Values.Any(program => program.Fragment);
 
             // A fragment-only program needs the full-screen vertex Unity binds for
             // it; without an entry point for `#pragma vertex` the pass does not
@@ -554,16 +548,22 @@ namespace ShaderRipper.Emit
 
             AppendSource(sb, p);
             sb.Append("            HLSLPROGRAM\n");
-            AppendTarget(sb, p, p.Chains.SelectMany(c => c.Bodies));
+            AppendTarget(sb, p, programs.Values.Any(program => program.Model5));
             if (hasVert) sb.Append("            #pragma vertex vert\n");
             else if (synth != null) sb.Append("            #pragma vertex vert\n");
             if (hasFrag) sb.Append("            #pragma fragment frag\n");
             foreach (var pragma in p.Pragmas) sb.Append("            ").Append(pragma).Append('\n');
             foreach (var note in p.Notes) sb.Append("            // ").Append(note).Append('\n');
 
-            foreach (var chain in p.Chains)
+            foreach (var original in p.Chains)
             {
-                if (chain.Bodies.Count == 0) continue;
+                if (original.Bodies.Count == 0) continue;
+                var chain = new VariantChain
+                {
+                    Guards = [..original.Guards],
+                    Keywords = [..original.Keywords],
+                    Bodies = original.Bodies.Select(body => programs[body ?? ""].Body).ToList()
+                };
 
                 // A chain with many branches repeats every shared declaration and
                 // function once per branch.  Folding those into one guarded cascade
@@ -696,26 +696,20 @@ namespace ShaderRipper.Emit
                     continue;
                 }
 
-                string[] lines = body.Replace("\r\n", "\n").Split('\n');
-                // A conditional spanning a section boundary would make the
-                // generated guards interact with it. Leave such bodies intact.
-                if (lines.Any(line => line.TrimStart().StartsWith('#')
-                    && !line.TrimStart().StartsWith("#include ", StringComparison.Ordinal)))
+                var doc = HlslTree.Parse(body);
+                // Conditional directives can span and change the meaning of a section boundary.
+                if (doc.Errors != 0 || doc.Nodes<HlslParser.PpLineContext>().Any(pp => HlslTree.Include(pp.GetText()) == null))
                     return false;
-
-                var items = HlslTree.Split(body, out int errors);
-                if (errors != 0) return false;
-                var entries = items.Where(item => item.Kind == "func" && item.Name is "vert" or "frag").ToArray();
-                if (entries.Length != 2 || entries[0].Name != "vert" || entries[1].Name != "frag"
-                    || entries[0].StartLine >= entries[1].StartLine)
+                var entries = doc.Nodes<HlslParser.FunctionDefinitionContext>()
+                    .Where(fn => fn.compoundStatement() != null && fn.IDENT().GetText() is "vert" or "frag").ToArray();
+                if (entries.Length != 2 || entries[0].IDENT().GetText() != "vert" || entries[1].IDENT().GetText() != "frag")
                     return false;
-
-                int vertex = entries[0].StartLine;
-                int fragment = entries[1].StartLine;
+                int vertex = entries[0].Start.StartIndex;
+                int fragment = entries[1].Start.StartIndex;
                 string[] parts = [
-                    string.Join("\n", lines[..vertex]),
-                    string.Join("\n", lines[vertex..fragment]),
-                    string.Join("\n", lines[fragment..]),
+                    body[..vertex].TrimEnd(),
+                    body[vertex..fragment].TrimEnd(),
+                    body[fragment..].TrimEnd()
                 ];
                 sections.Add(parts);
                 sectionsByBody.Add(body, parts);
@@ -763,10 +757,6 @@ namespace ShaderRipper.Emit
             sb.Append(output);
             return true;
         }
-
-        /// <summary>Does this program text define the given entry point?</summary>
-        private static bool DefinesEntry(string body, string name) =>
-            body != null && Regex.IsMatch(body, @"\b" + name + @"\s*\(");
 
         /// <summary>
         /// True when the guards together accept every preprocessor state, so the
@@ -977,7 +967,6 @@ namespace ShaderRipper.Emit
         /// </summary>
         private sealed class Buf
         {
-            public string Header = "";
             /// <summary>Members keyed by the lane each starts at.</summary>
             public readonly Dictionary<(int row, int col), CbLayout.Member> Rows = new();
             /// <summary>
@@ -1040,17 +1029,16 @@ namespace ShaderRipper.Emit
             return true;
         }
 
-        private static readonly Regex UnityShadowColumn =
-            new(@"^unity_WorldToShadow_([0-3])_col([0-3])$", RegexOptions.CultureInvariant);
-
-        private static readonly Regex UnityLightingGlobal = new(
-            @"^\s*(?:uniform\s+)?(?:(?:half|float)4\s+(?<member>unity_DynamicLightmap_HDR)|" +
-            @"float4x4\s+(?<member>unity_WorldToShadow)\s*\[\s*4\s*\])\s*;\s*$",
-            RegexOptions.CultureInvariant);
-
-        private static readonly Regex ResourceDeclaration = new(
-            @"^(?<type>\w+(?:\s*<[^;]+>)?)\s+(?<name>[A-Za-z_]\w*)\s*:\s*register\s*\((?<register>[tsu]\d+)\)\s*;$",
-            RegexOptions.CultureInvariant);
+        private static bool ShadowColumn(string name, out char element, out char column)
+        {
+            const string prefix = "unity_WorldToShadow_";
+            element = column = default;
+            if (!name.StartsWith(prefix, StringComparison.Ordinal) ||
+                name.AsSpan(prefix.Length) is not [>= '0' and <= '3', '_', 'c', 'o', 'l', >= '0' and <= '3']) return false;
+            element = name[prefix.Length];
+            column = name[^1];
+            return true;
+        }
 
         private static readonly HashSet<string> UnityVariableBuffers = new(StringComparer.Ordinal)
         {
@@ -1067,22 +1055,6 @@ namespace ShaderRipper.Emit
             "unity_HalfStereoSeparation" => "!defined(STEREO_CUBEMAP_RENDER_ON)",
             _ => null,
         };
-
-        /// <summary>
-        /// The identifier a global declaration line introduces, or null when the
-        /// line declares no plain variable (`static const` tables, function-like
-        /// macros, and forward declarations all fall through).
-        /// </summary>
-        private static string DeclaredName(string line)
-        {
-            var m = Regex.Match(line ?? "",
-                @"^\s*(?:Texture\w*(?:<[^>]*>)?|SamplerState|sampler\w*|Buffer(?:<[^>]*>)?|" +
-                @"RWTexture\w*(?:<[^>]*>)?|RWBuffer(?:<[^>]*>)?|struct\s+\w+|" +
-                @"(?:static\s+|uniform\s+|extern\s+|const\s+|row_major\s+|column_major\s+)*" +
-                @"(?:fixed|half|float|int|uint|bool|double|real|[A-Za-z_]\w*)" +
-                @"(?:[1-4](?:x[1-4])?)?)\s+([A-Za-z_]\w*)");
-            return m.Success ? m.Groups[1].Value : null;
-        }
 
         private static bool IsProperty(string name)
         {
@@ -1153,7 +1125,11 @@ namespace ShaderRipper.Emit
             // signatures and the member accesses through the old names, so the SSA
             // bodies need no other edit.  A non-SPIRV pair (GLSL, DXBC) has no such
             // structs and passes through untouched.
-            (vs, ps) = MergeSpirvInterface(vs, ps);
+            var (vertex, fragment) = MergeSpirvInterface(vs, ps);
+            // A generated alias must not capture an existing parameter, local or global.
+            var reserved = new[] { vertex, fragment }.Where(doc => doc != null)
+                .SelectMany(doc => doc.Tokens.GetTokens()).Where(t => t.Type == HlslLexer.IDENT)
+                .Select(t => t.Text).ToHashSet(StringComparer.Ordinal);
 
             // The replacement tally is per pass, not per file.
             UnityIncludes.Reset();
@@ -1162,47 +1138,25 @@ namespace ShaderRipper.Emit
             var structs = new List<List<string>>();
             var structNames = new HashSet<string>(StringComparer.Ordinal);
             // per stage: register -> (buffer name, members as declared there)
-            var perStage = new List<(Stage stage, Dictionary<int, (string name, Dictionary<(int row, int col), CbLayout.Member> rows)> own)>();
+            var perStage = new List<(Stage stage, HlslTree.Document doc, Dictionary<int, (string name, Dictionary<(int row, int col), CbLayout.Member> rows)> own)>();
             var globals = new List<string>();
             var seenGlobal = new HashSet<string>(StringComparer.Ordinal);
             var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
             var resourceAliases = new Dictionary<Stage, Dictionary<string, string>>();
 
-            // Comments are lexer noise to the HLSL grammar, so the parse-tree split
-            // cannot see them and they would never reach the merged program.  An
-            // emitter pass (or a diagnostic the translator emitted) puts them in the
-            // body, so they are collected separately and re-appended below -- dropping
-            // them made a pass that had run look like it had never been called.
+            var resources = new Dictionary<string, HlslDeclarations.Resource>(StringComparer.Ordinal);
+            var variables = new Dictionary<string, HlslParser.VariableDeclContext>(StringComparer.Ordinal);
             var carried = new List<string>();
             var carriedSeen = new HashSet<string>(StringComparer.Ordinal);
-            void CollectComments(string hlsl)
+            foreach (var (stage, doc) in new[] { (vs, vertex), (ps, fragment) })
             {
-                if (hlsl == null) return;
-                foreach (string raw in hlsl.Replace("\r\n", "\n").Split('\n'))
-                {
-                    string trimmed = raw.Trim();
-                    if (!trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
-                    if (carriedSeen.Add(trimmed)) carried.Add(trimmed);
-                }
-            }
-
-            foreach (var stage in new[] { vs, ps })
-            {
-                if (stage?.Hlsl == null) continue;
-                CollectComments(stage.Hlsl);
-
-                // Sectioning is a parse-tree decision (Hlsl.g4), not a line scan:
-                // a cbuffer is whatever the grammar called `cbufferDecl`, a struct
-                // whatever it called `structDecl`, and the first `vert`/`frag`
-                // function definition ends the declaration section.
-                var items = HlslTree.Split(stage.Hlsl, out _);
-
+                if (doc == null) continue;
+                var items = HlslTree.Split(doc);
+                var rebuilt = new HashSet<HlslParser.ExternalItemContext>();
                 var own = new Dictionary<int, (string, Dictionary<(int row, int col), CbLayout.Member>)>();
                 var ownNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var it in items)
                 {
-                    if (it.Kind == "func") break;   // declarations end at the entry point
-
                     switch (it.Kind)
                     {
                         case "struct":
@@ -1212,36 +1166,27 @@ namespace ShaderRipper.Emit
 
                         case "cbuffer":
                         {
-                            if (it.Register < 0) continue;
+                            if (it.Register < 0) goto case "decl";
                             int reg = it.Register;
                             string bufferName = it.Name;
                             while (!ownNames.Add(bufferName)) bufferName += $"_b{reg}";
-                            var block = new List<string> { it.Text };
-                            var rows = ReadRows(block);
+                            var rows = HlslDeclarations.Rows(it.Node.declaration().cbufferDecl(), out int arrayRows);
+                            if (rows == null || rows.Count == 0 && arrayRows == 0) goto case "decl";
+                            rebuilt.Add(it.Node);
                             own[reg] = (bufferName, rows);
                             if (!buffers.TryGetValue(bufferName, out var buf))
                             {
-                                buf = new Buf { Header = CbHeader(bufferName, reg) };
+                                buf = new Buf();
                                 buffers[bufferName] = buf;
                                 foreach (var r in rows) buf.Rows[r.Key] = r.Value;
                             }
-                            else
-                            {
-                                MergeRows(buf.Rows, rows);
-                                // Keep whichever header names the buffer; a "CBn" is the
-                                // absence of an answer, not a conflicting one.
-                                if (buf.Header.StartsWith("cbuffer CB", StringComparison.Ordinal) &&
-                                    !bufferName.StartsWith("CB", StringComparison.Ordinal))
-                                    buf.Header = CbHeader(bufferName, reg);
-                            }
+                            else MergeRows(buf.Rows, rows);
                             // A program that indexes the buffer at runtime declares it
                             // as `float4 cb2[n]` instead of naming rows.  The merged
                             // block must keep the array form, otherwise the rest of
                             // that program's body reads `cb2[27]` with nothing
                             // declared under that name (X3004).
-                            var arr = Regex.Match(it.Text, @"float4\s+cb\d+\s*\[\s*(\d+)\s*\]");
-                            if (arr.Success && int.TryParse(arr.Groups[1].Value, out int an) && an > 0)
-                                buf.ArrayRows = Math.Max(buf.ArrayRows, an);
+                            buf.ArrayRows = Math.Max(buf.ArrayRows, arrayRows);
                             break;
                         }
 
@@ -1252,25 +1197,12 @@ namespace ShaderRipper.Emit
                             string trimmed = it.Text.Trim();
                             if (trimmed.Length == 0) continue;
 
-                            // A comment line is kept, not skipped.  It used to be
-                            // dropped here as parser noise, which meant any diagnostic
-                            // or provenance line a stage body carried -- including the
-                            // output of an emitter pass -- vanished at merge time and
-                            // looked like the pass had never run.  Exact duplicates are
-                            // still collapsed, so the two stages repeating one comment
-                            // does not double it.
-                            if (trimmed.StartsWith("//", StringComparison.Ordinal))
+                            var variable = it.Node.declaration()?.variableDecl();
+                            var binding = HlslDeclarations.Binding(variable);
+                            if (binding != null)
                             {
-                                if (seenGlobal.Add(trimmed)) globals.Add(it.Text.TrimEnd());
-                                continue;
-                            }
-
-                            var binding = ResourceDeclaration.Match(trimmed);
-                            if (binding.Success)
-                            {
-                                var identifier = binding.Groups["name"];
-                                string name = identifier.Value;
-                                string type = binding.Groups["type"].Value;
+                                string name = binding.Name;
+                                string type = binding.Type;
                                 if (type.StartsWith("Sampler", StringComparison.Ordinal) &&
                                     name.StartsWith("sampler_", StringComparison.Ordinal) &&
                                     resourceAliases.TryGetValue(stage, out var stageAliases) &&
@@ -1278,9 +1210,8 @@ namespace ShaderRipper.Emit
                                 {
                                     string samplerAlias = "sampler_" + textureAlias;
                                     stageAliases.TryAdd(name, samplerAlias);
-                                    trimmed = trimmed[..identifier.Index] + samplerAlias + trimmed[(identifier.Index + identifier.Length)..];
-                                    binding = ResourceDeclaration.Match(trimmed);
-                                    identifier = binding.Groups["name"];
+                                    trimmed = binding.Rename(trimmed, samplerAlias);
+                                    binding = binding with { Name = samplerAlias };
                                     name = samplerAlias;
                                 }
                                 if (bindings.TryGetValue(name, out var previous))
@@ -1290,19 +1221,35 @@ namespace ShaderRipper.Emit
                                         resourceAliases[stage] = aliases = new(StringComparer.Ordinal);
                                     if (aliases.ContainsKey(name)) break;
                                     string alias = name + "_" + stage.Entry;
-                                    while (!bindings.TryAdd(alias, type)) alias += "_";
+                                    while (reserved.Contains(alias) || !bindings.TryAdd(alias, type)) alias += "_";
                                     aliases.Add(name, alias);
-                                    globals.Add(trimmed[..identifier.Index] + alias + trimmed[(identifier.Index + identifier.Length)..]);
-                                    break;
+                                    trimmed = binding.Rename(trimmed, alias);
+                                    binding = binding with { Name = alias };
                                 }
-                                bindings.Add(name, type);
+                                else bindings.Add(name, type);
+                                resources[trimmed] = binding;
                             }
+                            if (variable != null) variables[trimmed] = variable;
                             if (seenGlobal.Add(trimmed)) globals.Add(trimmed);
                             break;
                         }
                     }
                 }
-                perStage.Add((stage, own));
+                // Item spans already include comments. Carry inter-item trivia and comments
+                // inside rebuilt buffers separately, since those spans get replaced.
+                if (doc.Errors == 0)
+                {
+                    int item = 0;
+                    foreach (var token in doc.Tokens.GetTokens())
+                    {
+                        if (token.Type is not (HlslLexer.LINE_COMMENT or HlslLexer.BLOCK_COMMENT)) continue;
+                        while (item < items.Count && items[item].Node.Stop.TokenIndex < token.TokenIndex) item++;
+                        if (item < items.Count && items[item].Node.Start.TokenIndex < token.TokenIndex &&
+                            !rebuilt.Contains(items[item].Node)) continue;
+                        if (carriedSeen.Add(token.Text)) carried.Add(token.Text);
+                    }
+                }
+                perStage.Add((stage, doc, own));
             }
 
             // Slot assignment.  Walk the stages in order (vertex first) and give
@@ -1310,7 +1257,7 @@ namespace ShaderRipper.Emit
             // taken by another buffer, take the lowest free slot at or after it.
             var slotOf = new Dictionary<string, int>(StringComparer.Ordinal);
             var slotOwner = new Dictionary<int, string>();
-            foreach (var (_, own) in perStage)
+            foreach (var (_, _, own) in perStage)
                 foreach (var reg in own.Keys.OrderBy(k => k))
                 {
                     string name = own[reg].name;
@@ -1356,8 +1303,8 @@ namespace ShaderRipper.Emit
                         owner[row.Name] = kv.Key;
                         continue;
                     }
-                    bool keepMine = kv.Value.Header.StartsWith("cbuffer Unity", StringComparison.Ordinal);
-                    bool keepTheirs = buffers[reg].Header.StartsWith("cbuffer Unity", StringComparison.Ordinal);
+                    bool keepMine = kv.Key.StartsWith("Unity", StringComparison.Ordinal);
+                    bool keepTheirs = reg.StartsWith("Unity", StringComparison.Ordinal);
                     if (keepMine && !keepTheirs) { owner[row.Name] = kv.Key; }
                 }
             foreach (var kv in buffers)
@@ -1424,8 +1371,10 @@ namespace ShaderRipper.Emit
             // Including the file that already declares them is both shorter and
             // correct -- and it is what the original source did.
             bool usingIncludes = UnityIncludes.Enabled;
-            bool helperInclude = usingIncludes && new[] { vs?.Hlsl, ps?.Hlsl }.Any(body => body != null &&
-                Regex.IsMatch(body, @"\b(?:TRANSFORM_TEX|UnityObjectToClipPos|UnityObjectToWorldNormal)\s*\("));
+            bool helperInclude = usingIncludes && perStage.Any(stage => stage.doc.Errors == 0 &&
+                stage.doc.Nodes<HlslParser.CallExprContext>().Any(call =>
+                    call.postfixExpression() is HlslParser.PrimaryExprContext fn &&
+                    fn.GetText() is "TRANSFORM_TEX" or "UnityObjectToClipPos" or "UnityObjectToWorldNormal"));
             var includes = new List<string>();
             bool shaderVariables = false;
 
@@ -1454,26 +1403,22 @@ namespace ShaderRipper.Emit
                 foreach (var kv in buffers.OrderBy(k => slotOf[k.Key]))
                     foreach (var row in kv.Value.Rows.Values.OrderBy(x => x.Name, StringComparer.Ordinal))
                     {
-                        string member = UnityShadowColumn.IsMatch(row.Name) ? "unity_WorldToShadow" : row.Name;
+                        string member = ShadowColumn(row.Name, out _, out _) ? "unity_WorldToShadow" : row.Name;
                         if (kv.Value.ArrayRows == 0 && CanTakeOver(member))
                             candidates.Add((kv.Key, row.Name, member));
                         else if (!IsPositional(row.Name)) programNames.Add(row.Name);
                     }
                 foreach (string g in globals)
                 {
-                    var lighting = UnityLightingGlobal.Match(g);
-                    string member = lighting.Groups["member"].Value;
-                    if (lighting.Success && CanTakeOver(member))
-                    {
+                    if (!variables.TryGetValue(g, out var variable)) continue;
+                    if (HlslDeclarations.Lighting(variable, out string member) && CanTakeOver(member))
                         lightingGlobals.Add((g, member));
-                        continue;
-                    }
-                    string n = DeclaredName(g);
-                    if (n != null) programNames.Add(n);
+                    else if (resources.TryGetValue(g, out var resource)) programNames.Add(resource.Name);
+                    else foreach (var declared in variable.variableDeclaratorList().variableDeclarator())
+                        programNames.Add(declared.IDENT().GetText());
                 }
-                var headers = globals.Select(g => Regex.Match(g, "^\\s*#\\s*include\\s+\"([^\"]+)\""))
-                                     .Where(m => m.Success).Select(m => m.Groups[1].Value).ToHashSet();
-                foreach (var global in globals.Where(g => Regex.IsMatch(g, "^\\s*#\\s*include\\s+\"Unity(?:CG|ShaderVariables)\\.cginc\"")).ToList())
+                var headers = globals.Select(HlslTree.Include).Where(header => header != null).ToHashSet();
+                foreach (var global in globals.Where(g => HlslTree.Include(g) is "UnityCG.cginc" or "UnityShaderVariables.cginc").ToList())
                 {
                     globals.Remove(global);
                     includes.Add(global.Trim());
@@ -1493,10 +1438,8 @@ namespace ShaderRipper.Emit
                     var key = (candidate.buffer, candidate.name);
                     if (!supplied.Contains(key) && !UnityIncludes.NoteMember(candidate.member)) continue;
                     supplied.Add(key);
-                    var col = UnityShadowColumn.Match(candidate.name);
-                    if (col.Success)
+                    if (ShadowColumn(candidate.name, out char element, out char c))
                     {
-                        string element = col.Groups[1].Value, c = col.Groups[2].Value;
                         includeAccesses[candidate.name] = $"(unity_WorldToShadow[{element}]._m0{c}_m1{c}_m2{c}_m3{c})";
                     }
                 }
@@ -1504,10 +1447,10 @@ namespace ShaderRipper.Emit
                     if (UnityIncludes.NoteMember(global.member)) globals.Remove(global.declaration);
 
                 foreach (string include in UnityIncludes.Lines())
-                    if (!headers.Any(header => include.Contains($"\"{header}\"", StringComparison.Ordinal)))
+                    if (!headers.Contains(HlslTree.Include(include)))
                         includes.Add(include);
                 shaderVariables = headers.Contains("UnityCG.cginc") || headers.Contains("UnityShaderVariables.cginc") ||
-                    includes.Any(line => line.StartsWith("#include \"UnityCG.cginc\"", StringComparison.Ordinal));
+                    includes.Any(line => HlslTree.Include(line) == "UnityCG.cginc");
             }
 
             foreach (var kv in buffers.OrderBy(k => slotOf[k.Key]))
@@ -1519,9 +1462,7 @@ namespace ShaderRipper.Emit
                 // same as an empty one: it still has to be declared.
                 if (keptMembers.Count == 0 && kv.Value.ArrayRows == 0) continue;   // the whole block was engine-owned
 
-                string header = kv.Value.Header.Replace(
-                    Regex.Match(kv.Value.Header, @"register\(b\d+\)").Value,
-                    $"register(b{slotOf[kv.Key]})");
+                string header = CbHeader(kv.Key, slotOf[kv.Key]);
                 bool probeBuffer = shaderVariables && kv.Key == "UnityProbeVolume";
                 bool guardProbeVolume = probeBuffer && kv.Value.ArrayRows == 0 &&
                     keptMembers.All(member => UnityVariableGuard(member.Name) == "!UNITY_LIGHT_PROBE_PROXY_VOLUME");
@@ -1571,24 +1512,23 @@ namespace ShaderRipper.Emit
 
             if (globals.Count > 0)
             {
-                var overlapRegisters = globals.Select(g => ResourceDeclaration.Match(g.Trim()))
-                    .Where(m => m.Success)
-                    .GroupBy(m => m.Groups["register"].Value, StringComparer.Ordinal)
+                var overlapRegisters = resources.Values.GroupBy(r => r.Register, StringComparer.Ordinal)
                     .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
-                foreach (var global in Reindent(globals, 0))
+                foreach (var global in globals)
                 {
-                    var resource = ResourceDeclaration.Match(global.Trim());
-                    string name = resource.Success ? resource.Groups["name"].Value : null;
+                    resources.TryGetValue(global, out var resource);
+                    string name = resource?.Name;
                     if (shaderVariables && name is ("unity_SpecCube0" or "unity_SpecCube1" or "sampler_unity_SpecCube0"
                         or "unity_Lightmap" or "unity_LightmapInd" or "sampler_unity_Lightmap"
                         or "unity_ShadowMask" or "sampler_unity_ShadowMask"
                         or "unity_DynamicLightmap" or "unity_DynamicDirectionality" or "sampler_unity_DynamicLightmap"))
                         continue;
-                    string condition = shaderVariables && resource.Success
+                    string condition = shaderVariables && resource != null
                         ? UnityVariableGuard(name) : null;
                     if (condition != null) outp.Add("#if " + condition);
-                    outp.Add(resource.Success && overlapRegisters.Contains(resource.Groups["register"].Value)
-                        ? RegisterBinding.Replace(global, "") : global);
+                    string declaration = resource != null && overlapRegisters.Contains(resource.Register)
+                        ? WithoutRegisterBindings(global) : global;
+                    outp.AddRange(Reindent([declaration], 0));
                     if (condition != null)
                     {
                         if (name == "sampler_unity_ProbeVolumeSH")
@@ -1602,32 +1542,19 @@ namespace ShaderRipper.Emit
                 outp.Add("");
             }
 
-            foreach (var (stage, own) in perStage)
+            foreach (var (stage, doc, own) in perStage)
             {
-                string fn = Function(stage);                // A buffer renumbered during the merge (`b1` becoming `b4` because a
-                // pass drew from more of them) is still `cb1[...]` in every body that
-                // addressed it as an array.  The declaration sits under the new slot,
-                // so the references have to move with it.
-                //
-                // Which name a register had is a PER-STAGE fact: two programs both
-                // call their first buffer `b1` and still mean different things
-                // (`CB1` vs `UnityPerDraw`), so walking the merged map would rewrite
-                // one stage's bodies with the other stage's slot.
-                var moved = own.Where(kv => slotOf[kv.Value.name] != kv.Key)
-                    .ToDictionary(kv => kv.Key.ToString(CultureInfo.InvariantCulture), kv => slotOf[kv.Value.name]);
-                if (moved.Count > 0)
-                    fn = Regex.Replace(fn, @"\bcb(\d+)(?=\[)", m =>
-                        moved.TryGetValue(m.Groups[1].Value, out int slot) ? $"cb{slot}" : m.Value);
+                var references = new HlslReferences();
+                foreach (var kv in own)
+                    if (slotOf[kv.Value.name] != kv.Key)
+                        references.Slots[$"cb{kv.Key}"] = $"cb{slotOf[kv.Value.name]}";
                 if (resourceAliases.TryGetValue(stage, out var aliases))
-                    foreach (var alias in aliases)
-                        fn = Regex.Replace(fn, @"\b" + Regex.Escape(alias.Key) + @"\b", alias.Value);
+                    foreach (var alias in aliases) references.Aliases[alias.Key] = alias.Value;
                 if (shaderVariables)
-                    fn = Regex.Replace(fn, @"\bsampler_(unity_(?:SpecCube0|Lightmap|ShadowMask|DynamicLightmap))\b", "sampler$1");
-                // Names dropped for overlapping a wider member are rewritten to
-                // read through the member that survived.
+                    foreach (string texture in new[] { "unity_SpecCube0", "unity_Lightmap", "unity_ShadowMask", "unity_DynamicLightmap" })
+                        references.Aliases["sampler_" + texture] = "sampler" + texture;
                 foreach (var kv in renames)
-                    if (kv.Key != kv.Value)
-                        fn = Regex.Replace(fn, @"\b" + Regex.Escape(kv.Key) + @"\b", kv.Value);
+                    if (kv.Key != kv.Value) references.Aliases[kv.Key] = kv.Value;
                 // The declaration is one per buffer name now, so a body that spells
                 // a member the other stage named has to be renamed to match:
                 // otherwise it references a member the merged block no longer
@@ -1643,10 +1570,7 @@ namespace ShaderRipper.Emit
                     {
                         string cbName = $"cb{slotOf[kv.Key]}";
                         foreach (var member in mine.Values)
-                        {
-                            fn = RewriteTextureTransform(fn, member.Name, $"{cbName}[{member.Row}]");
-                            fn = RewriteArrayBackedMember(fn, member, cbName);
-                        }
+                            references.Back(cbName, member, TypeComps(member.Type));
                         continue;
                     }
                     foreach (var row in mine)
@@ -1660,28 +1584,13 @@ namespace ShaderRipper.Emit
                         // for that row is what gets rewritten, so the row index comes
                         // from the merged member's base.
                         bool rowIntoArray = merged.IsArray && !row.Value.IsArray && row.Value.Col == 0;
-                        string target = rowIntoArray
-                            ? $"{merged.Name}[{row.Key.Item1 - merged.Row}]"
-                            : merged.Name;
-                        fn = RewriteTextureTransform(fn, row.Value.Name, target);
-                        // The body may already index the row -- `_5_m0[2]` for the third
-                        // row of a matrix, which the emitter writes for a member it could
-                        // only describe row by row.  Appending our own `[k]` in front of
-                        // that produces `M[0][2]`, and a `float4[4]` declaration has no
-                        // second dimension to index ("invalid subscript").  Folding the
-                        // two indices into one keeps the declaration the flat array it is.
                         if (rowIntoArray)
-                        {
-                            int baseRow = row.Key.Item1 - merged.Row;
-                            fn = Regex.Replace(fn,
-                                @"\b" + Regex.Escape(row.Value.Name) + @"\s*\[\s*(\d+)\s*\]",
-                                m => $"{merged.Name}[{baseRow + int.Parse(m.Groups[1].Value)}]");
-                        }
-                        fn = Regex.Replace(fn, @"\b" + Regex.Escape(row.Value.Name) + @"\b", target);
+                            references.Indexed[row.Value.Name] = (merged.Name, row.Key.Item1 - merged.Row);
+                        else references.Aliases[row.Value.Name] = includeAccesses.GetValueOrDefault(merged.Name, merged.Name);
                     }
                 }
-                foreach (var kv in includeAccesses)
-                    fn = Regex.Replace(fn, @"\b" + Regex.Escape(kv.Key) + @"\b", kv.Value);
+                foreach (var kv in includeAccesses) references.Aliases[kv.Key] = kv.Value;
+                string fn = references.Functions(doc, stage.Entry);
                 outp.AddRange(Reindent(fn.Split('\n').ToList(), 0));
                 outp.Add("");
             }
@@ -1695,55 +1604,6 @@ namespace ShaderRipper.Emit
                 outp.AddRange(carried);
             }
             return outp;
-        }
-
-        private static string RewriteArrayBackedMember(string body, CbLayout.Member member, string buffer)
-        {
-            string symbol = @"\b" + Regex.Escape(member.Name) + @"\b";
-            string firstRow = $"{buffer}[{member.Row}]";
-            if (!member.IsArray)
-            {
-                const string components = "xyzw";
-                int width = TypeComps(member.Type);
-                string lanes = components.Substring(member.Col, width);
-                string bitcast = member.Type.StartsWith("uint", StringComparison.Ordinal) ? "asuint"
-                    : member.Type.StartsWith("int", StringComparison.Ordinal) ? "asint" : "";
-
-                return Regex.Replace(body, symbol + @"(?:\.([xyzw]{1,4}|[rgba]{1,4})\b)?", m =>
-                {
-                    // A swizzle on a packed member is relative to the member's first lane.
-                    string selected = m.Groups[1].Success
-                        ? string.Concat(m.Groups[1].Value.Select(lane =>
-                            lanes[lane is 'r' or 'g' or 'b' or 'a' ? "rgba".IndexOf(lane) : components.IndexOf(lane)]))
-                        : lanes;
-                    string access = selected == components ? firstRow : firstRow + "." + selected;
-                    return bitcast.Length == 0 ? access : $"{bitcast}({access})";
-                });
-            }
-
-            // A whole matrix passed to mul still needs four vectors even when the
-            // other stage forced its backing buffer into the indexed array form.
-            // The buffer stores columns; the HLSL constructor accepts rows.
-            string whole = member.Matrix
-                ? "transpose(float4x4(" + string.Join(", ", Enumerable.Range(member.Row, 4).Select(i => $"{buffer}[{i}]")) + "))"
-                : firstRow;
-            return Regex.Replace(body, symbol + @"(?:\s*\[([^\[\]\r\n]+)\])?", m =>
-            {
-                if (!m.Groups[1].Success) return whole;
-                string index = m.Groups[1].Value.Trim();
-                if (int.TryParse(index, NumberStyles.Integer, CultureInfo.InvariantCulture, out int row))
-                    return $"{buffer}[{member.Row + row}]";
-                return $"{buffer}[{member.Row} + ({index})]";
-            });
-        }
-
-        private static string RewriteTextureTransform(string body, string name, string target)
-        {
-            if (!name.EndsWith("_ST", StringComparison.Ordinal) || !body.Contains("TRANSFORM_TEX(", StringComparison.Ordinal))
-                return body;
-            return Regex.Replace(body, @"\bTRANSFORM_TEX\s*\(([^,\r\n]+),\s*" +
-                Regex.Escape(name[..^3]) + @"\s*\)",
-                m => $"(({m.Groups[1].Value}).xy * {target}.xy + {target}.zw)");
         }
 
         /// <summary>Does this member cover the given lane of the given row?</summary>
@@ -1811,106 +1671,18 @@ namespace ShaderRipper.Emit
         /// working because the member names are unchanged.  A stage without the
         /// SPIRV-Cross shape (GLSL, DXBC, a fragment-only pass) passes through.
         /// </summary>
-        private static (Stage, Stage) MergeSpirvInterface(Stage vs, Stage ps)
+        private static (HlslTree.Document, HlslTree.Document) MergeSpirvInterface(Stage vertex, Stage fragment)
         {
-            if (vs?.Hlsl == null || ps?.Hlsl == null) return (vs, ps);
-            var merged = Plugins.Hlsl.StructTools.Merge(vs.Hlsl, ps.Hlsl,
+            var vs = vertex?.Hlsl == null ? null : HlslTree.Parse(vertex.Hlsl);
+            var ps = fragment?.Hlsl == null ? null : HlslTree.Parse(fragment.Hlsl);
+            if (vs == null || ps == null) return (vs, ps);
+            var merged = Plugins.Hlsl.StructTools.Merge(vs, ps,
                 "SPIRV_Cross_Output_vs", "SPIRV_Cross_Input_ps", "v2f",
                 "SPIRV_Cross_Output_ps", "SPIRV_Cross_Output_pixel");
             return merged.Merged
-                ? (new Stage { Hlsl = merged.Vertex, Entry = vs.Entry }, new Stage { Hlsl = merged.Fragment, Entry = ps.Entry })
+                ? (HlslTree.Parse(merged.Vertex), HlslTree.Parse(merged.Fragment))
                 : (vs, ps);
         }
-
-        private static string Function(Stage stage)
-        {
-            if (stage?.Hlsl == null) return "";
-            // The function list comes from the parse tree: whatever Hlsl.g4
-            // called `functionDefinition` is emitted verbatim (line spans), so
-            // helper functions survive and the entry gets renamed by editing
-            // only its header line.
-            var items = HlslTree.Split(stage.Hlsl, out var errs);
-            var funcs = items.Where(i => i.Kind == "func").ToList();
-            if (funcs.Count == 0)
-            {
-                // Grammar could not carry this body (raw fallback): rename the
-                // first line that still looks like an entry header.
-                string text = stage.Hlsl.TrimEnd();
-                if (errs > 0 && !string.IsNullOrEmpty(stage.Entry))
-                {
-                    var lines = text.Replace("\r\n", "\n").Split('\n');
-                    int at = Array.FindIndex(lines, IsEntryHeader);
-                    if (at >= 0) lines[at] = RenameEntry(lines[at], stage.Entry);
-                    text = string.Join("\n", lines);
-                }
-                return text;
-            }
-            var sb2 = new StringBuilder();
-            for (int i = 0; i < funcs.Count; i++)
-            {
-                string t = funcs[i].Text;
-                // Only the entry (the first function the emitter writes) gets
-                // the ShaderLab name; helper functions keep their own.
-                if (i == 0 && !string.IsNullOrEmpty(stage.Entry))
-                {
-                    int nl = t.IndexOf('\n');
-                    string head = nl < 0 ? t : t[..nl];
-                    head = RenameEntry(head, stage.Entry);
-                    t = nl < 0 ? head : head + t[nl..];
-                }
-                sb2.Append(t).Append('\n');
-            }
-            return sb2.ToString().TrimEnd();
-        }
-
-        /// <summary>
-        /// The members a buffer block declares, keyed by the lane each one starts
-        /// at.  Blocks carry <c>packoffset</c>, so a row is not implied by position:
-        /// the members may skip rows entirely and several may share one.
-        /// </summary>
-        private static Dictionary<(int row, int col), CbLayout.Member> ReadRows(List<string> block)
-        {
-            var rows = new Dictionary<(int row, int col), CbLayout.Member>();
-            // Blocks arrive either as one string per item (parse-tree text with
-            // embedded newlines) or one string per line (legacy); flatten both.
-            var lines = block.SelectMany(b => b.Replace("\r\n", "\n").Split('\n')).ToList();
-            foreach (var line in lines.Skip(1))
-            {
-                var t = line.Trim();
-                if (t.StartsWith("};", StringComparison.Ordinal)) break;
-                var m = MemberLine.Match(t);
-                if (!m.Success) continue;
-                string type = m.Groups[1].Value;
-                string name = m.Groups[2].Value;
-                int rows_ = m.Groups[3].Success ? int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) : 1;
-                int row = int.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture);
-                char lane = m.Groups[5].Success ? m.Groups[5].Value[0] : 'x';
-                // A `float4x4` member is four rows, spelled as a type instead of as
-                // an array; the row accounting has to see the same span either way.
-                bool matrix = type == "float4x4";
-                if (matrix) rows_ = 4;
-                rows[(row, "xyzw".IndexOf(lane))] = new CbLayout.Member
-                {
-                    Name = name, Type = matrix ? "float4" : type, Rows = rows_,
-                    IsArray = rows_ > 1, Matrix = matrix, Row = row,
-                    Col = "xyzw".IndexOf(lane),
-                };
-            }
-            return rows;
-        }
-
-        /// <summary>
-        /// `float4 _Color : packoffset(c2.x);` / `float4 _M[4] : packoffset(c0.x);`
-        /// / `float4 _Color : packoffset(c2);`
-        ///
-        /// The lane is optional in HLSL and means `x` when omitted: an emitter that
-        /// only lays members out by row writes the short form, and refusing it here
-        /// dropped every such member -- the whole block then looked empty and was
-        /// not declared at all.
-        /// </summary>
-        private static readonly Regex MemberLine = new(
-            @"^(\w+)\s+([A-Za-z_]\w*)\s*(?:\[\s*(\d+)\s*\])?\s*:\s*packoffset\s*\(\s*c(\d+)\s*(?:\.\s*([xyzw]))?\s*\)\s*;$",
-            RegexOptions.CultureInvariant);
 
         /// <summary>
         /// Union two member maps.  A real name beats a positional one, which is what
@@ -1936,26 +1708,6 @@ namespace ShaderRipper.Emit
         }
 
         private static bool IsPositional(string name) => name.StartsWith("_cb", StringComparison.Ordinal);
-
-        /// <summary>
-        /// The first line of the entry point.  It is whatever signature the program
-        /// produced -- `v2f vert(appdata v)`, `float4 frag(stage_in i) : SV_Target`,
-        /// or the older `float4 main()` -- so the split looks for the shape rather
-        /// than one spelling.
-        /// </summary>
-        private static bool IsEntryHeader(string line) =>
-            line.StartsWith("v2f vert(", StringComparison.Ordinal)
-            || line.StartsWith("float4 vert(", StringComparison.Ordinal)
-            || line.StartsWith("float4 frag(", StringComparison.Ordinal)
-            || line.StartsWith("float4 main(", StringComparison.Ordinal);
-
-        private static string RenameEntry(string line, string entry)
-        {
-            int open = line.IndexOf('(');
-            int space = line.LastIndexOf(' ', open < 0 ? 0 : open);
-            if (space < 0 || open < 0) return line;
-            return line.Substring(0, space + 1) + entry + line.Substring(open);
-        }
 
         private static string N(float f) => f.ToString("R", CultureInfo.InvariantCulture);
 
