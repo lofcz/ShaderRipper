@@ -429,20 +429,23 @@ Shader "Test/Broken"
 public class MatrixChainTests
 {
     [Test]
-    public void ThreeDotsOverWorldToObjectBecomeTheMacro()
+    public void ThreeDotsPreserveMagnitudeBeforeExplicitNormalSwizzle()
     {
         var lines = new List<string>
         {
             "u_xlat0.x = dot(v.xyz, unity_WorldToObject[0].xyz);",
             "u_xlat0.y = dot(v.xyz, unity_WorldToObject[1].xyz);",
             "u_xlat0.z = dot(v.xyz, unity_WorldToObject[2].xyz);",
+            "float scale = rsqrt(dot(u_xlat0.xyz, u_xlat0.xyz));",
+            "u_xlat0 = scale * u_xlat0.xyzz;",
         };
 
         var folded = MatrixChain.Fold(lines, macros: true);
         string text = string.Join('\n', folded);
 
-        Assert.That(text, Does.Contain("UnityObjectToWorldNormal"));
-        Assert.That(text, Does.Not.Contain("dot("));
+        Assert.That(text, Does.Not.Contain("UnityObjectToWorldNormal"));
+        Assert.That(text, Does.Contain("u_xlat0.xyz = mul(v.xyz, (float3x3)unity_WorldToObject);"));
+        Assert.That(text, Does.Contain("u_xlat0 = scale * u_xlat0.xyzz;"));
     }
 
     [Test]

@@ -1333,13 +1333,9 @@ namespace ShaderRipper.Emit
                 _taken[i] = _taken[i + 1] = _taken[i + 2] = true;
                 _folded[i] = new Fold
                 {
-                    // `mul(n, (float3x3)unity_WorldToObject)` IS the macro -- Unity
-                    // spells it that way in UnityObjectToWorldNormal, transposed
-                    // because the matrix multiplies on the right.  Naming it costs
-                    // nothing and says what the three dots were for.
-                    Lines = { matrix == "unity_WorldToObject"
-                        ? $"r{dst}.{lanes} = UnityObjectToWorldNormal({vecText});"
-                        : $"r{dst}.{lanes} = mul({vecText}, (float3x3){matrix});" },
+                    // The source dots preserve magnitude. A normalization, if any,
+                    // follows in separate instructions.
+                    Lines = { $"r{dst}.{lanes} = mul({vecText}, (float3x3){matrix});" },
                     Consumed = 3,
                 };
                 _skip.Add(i + 1);

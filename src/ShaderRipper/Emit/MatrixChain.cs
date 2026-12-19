@@ -135,7 +135,7 @@ internal static class MatrixChain
 
         // A normal transform is written as three dots, one per row, and has nothing
         // to do with the four-row products below -- fold it first, on the same list.
-        lines = FoldNormalTransforms(lines, arrays, macros);
+        lines = FoldNormalTransforms(lines, arrays);
         // A single output column of a product is written as four scalar terms.
         lines = FoldDotColumn(lines, arrays);
         // A product of two matrices: sixteen rows, combined four at a time.
@@ -296,12 +296,11 @@ internal static class MatrixChain
     ///     u_xlat0.z = dot(in_NORMAL0.xyz, unity_WorldToObject[2].xyz);
     ///
     /// That is <c>mul(n, (float3x3)unity_WorldToObject)</c> -- the transpose form,
-    /// which is exactly what <c>UnityObjectToWorldNormal</c> is.  Rows may arrive in
+    /// without the extra normalization in UnityObjectToWorldNormal. Rows may arrive in
     /// any order and land in any lanes: the lane letter the statement writes says
     /// where the result goes.
     /// </summary>
-    private static List<string> FoldNormalTransforms(List<string> lines, HashSet<string> arrays,
-                                                    bool macros)
+    private static List<string> FoldNormalTransforms(List<string> lines, HashSet<string> arrays)
     {
         List<string> outp = null;
         for (int i = 0; i < lines.Count; i++)
@@ -341,9 +340,9 @@ internal static class MatrixChain
             }
 
             outp ??= Copy(lines, i);
-            outp.Add(macros && matrix == "unity_WorldToObject"
-                ? $"{dst}.{new string(lanes)} = UnityObjectToWorldNormal({vec});"
-                : $"{dst}.{new string(lanes)} = mul({vec}, (float3x3){matrix});");
+            // HLSLcc emits its normalization separately, sometimes into a wider
+            // swizzle. The three dots alone preserve the transformed magnitude.
+            outp.Add($"{dst}.{new string(lanes)} = mul({vec}, (float3x3){matrix});");
             i += 2;
         }
         return outp ?? lines;
