@@ -1117,11 +1117,10 @@ namespace ShaderRipper.Emit
                 _sb.Append(b).Append('\n');
             if (_buffers.Count > 0) _sb.Append('\n');
 
-            var samplers = new HashSet<string>(StringComparer.Ordinal);
+            var textures = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (type, name) in _uniforms)
             {
                 if (!type.StartsWith("sampler", StringComparison.Ordinal)) continue;
-                samplers.Add(name);
                 _samplers.Add(name);
                 _samplerKind[name] = type;
                 // The include chain declares the reflection-probe textures itself
@@ -1131,9 +1130,17 @@ namespace ShaderRipper.Emit
                 if (IncludeDeclared.Contains(name) || ProbeVolume.ContainsKey(name)) continue;
                 bool knownShape = TextureShapes.TryGetValue(type, out var shape);
                 string tex = knownShape ? shape.ObjectType : "Texture2D";
-                _sb.Append(tex).Append(' ').Append(name).Append(";\n");
+                // HLSLcc can expose the same texture through ordinary and
+                // comparison samplers. Preserve both lookups and bind it once.
+                string binding = ShadowBinding(name);
+                if (textures.Add(binding))
+                {
+                    if (IsShadow(type) && _uniforms.Any(u => u.name == binding && !IsShadow(u.type)))
+                        tex = tex.Replace("<float>", "");
+                    _sb.Append(tex).Append(' ').Append(binding).Append(";\n");
+                }
                 if (IsShadow(type))
-                    _sb.Append("SamplerComparisonState sampler").Append(name).Append(";\n");
+                    _sb.Append("SamplerComparisonState sampler").Append(binding).Append(";\n");
                 else if (!knownShape || shape.Mipmapped)
                     _sb.Append("SamplerState sampler_").Append(name).Append(";\n");
             }
@@ -1781,7 +1788,8 @@ namespace ShaderRipper.Emit
                 string method = name == "textureLod" ? "SampleCmpLevelZero" : "SampleCmp";
                 string position = comparison == "sampler2DShadow" ? "xy" : "xyz";
                 string depth = comparison == "sampler2DShadow" ? "z" : "w";
-                return $"{args[0]}.{method}(sampler{args[0]}, ({args[1]}).{position}, ({args[1]}).{depth})";
+                string binding = ShadowBinding(args[0]);
+                return $"{binding}.{method}(sampler{binding}, ({args[1]}).{position}, ({args[1]}).{depth})";
             }
             if (name is "texture" && args.Count is 2 or 3 && _samplers.Contains(args[0]))
             {
@@ -1887,6 +1895,9 @@ namespace ShaderRipper.Emit
                                                     bool Multisampled = false);
 
         private static bool IsShadow(string type) => type is "sampler2DShadow" or "samplerCubeShadow";
+
+        private static string ShadowBinding(string name) =>
+            name.StartsWith("hlslcc_zcmp", StringComparison.Ordinal) ? name["hlslcc_zcmp".Length..] : name;
 
         private static readonly Dictionary<string, TextureShape> TextureShapes = new(StringComparer.Ordinal)
         {
@@ -2034,7 +2045,6 @@ namespace ShaderRipper.Emit
                 }
             }
             if (s.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal)) return s["hlslcc_mtx4x4".Length..];
-            if (s.StartsWith("hlslcc_zcmp", StringComparison.Ordinal)) return s["hlslcc_zcmp".Length..];
             // A stripped marker with no other rule still changed the name: the
             // caller's `?? raw` fallback must see the stripped spelling, or the
             // block member goes out prefixed while every reference is bare.

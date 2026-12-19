@@ -51,6 +51,28 @@ public class GlslLightingTests
     }
 
     [Test]
+    public void ComparisonAndOrdinarySamplerShareOneTexture()
+    {
+        var result = GlslTranslator.Translate("""
+            #ifdef FRAGMENT
+            uniform sampler2D _Depth;
+            uniform sampler2DShadow hlslcc_zcmp_Depth;
+            out vec4 SV_Target0;
+            void main()
+            {
+                SV_Target0 = texture(_Depth, vec2(0.0));
+                SV_Target0.x = texture(hlslcc_zcmp_Depth, vec3(0.0));
+            }
+            #endif
+            """);
+
+        Assert.That(result.ParseErrors, Is.Zero);
+        Assert.That(Regex.Matches(result.Hlsl, @"Texture2D.* _Depth;").Count, Is.EqualTo(1));
+        Assert.That(result.Hlsl, Does.Contain("_Depth.Sample(sampler__Depth,"));
+        Assert.That(result.Hlsl, Does.Contain("_Depth.SampleCmp(sampler_Depth,"));
+    }
+
+    [Test]
     public void ComparisonSamplerNeverSilentlyChangesLod()
     {
         Assert.Throws<NotSupportedException>(() => GlslTranslator.Translate("""
