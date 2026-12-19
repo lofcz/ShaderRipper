@@ -61,6 +61,52 @@ namespace ShaderRipper.Emit
             return token.Type == HlslLexer.IDENT && token.Text == text;
         }
 
+        private static string DirectiveName(string directive)
+        {
+            var lexer = new HlslLexer(new AntlrInputStream(directive[1..]));
+            lexer.RemoveErrorListeners();
+            IToken token;
+            do token = lexer.NextToken(); while (token.Channel != TokenConstants.DefaultChannel);
+            return token.Text;
+        }
+
+        // Conditional function blocks must move with their directives. A block
+        // also containing declarations cannot be divided into merge sections.
+        public static HashSet<HlslParser.ExternalItemContext> FunctionDirectives(Document doc)
+        {
+            if (doc.Errors != 0) return null;
+            var result = new HashSet<HlslParser.ExternalItemContext>();
+            var branches = new Stack<bool>();
+            bool sawFunction = false;
+            foreach (var item in doc.Root.externalItem())
+            {
+                if (item.functionDefinition() != null) sawFunction = true;
+                if (item.ppLine() is not { } pp)
+                {
+                    if (branches.Count != 0 && item.declaration() != null) return null;
+                    continue;
+                }
+
+                string name = DirectiveName(pp.GetText());
+                switch (name)
+                {
+                    case "if": case "ifdef": case "ifndef":
+                        branches.Push(false);
+                        break;
+                    case "else": case "elif":
+                        if (!branches.TryPop(out bool afterElse) || afterElse) return null;
+                        branches.Push(name == "else");
+                        break;
+                    case "endif":
+                        if (!branches.TryPop(out _)) return null;
+                        result.Add(item);
+                        continue;
+                }
+                if (branches.Count != 0 || sawFunction) result.Add(item);
+            }
+            return branches.Count == 0 ? result : null;
+        }
+
         public static string Include(string directive)
         {
             if (string.IsNullOrEmpty(directive) || directive[0] != '#') return null;

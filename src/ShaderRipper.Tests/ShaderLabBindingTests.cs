@@ -25,6 +25,45 @@ public class ShaderLabBindingTests
     }
 
     [Test]
+    public void GuardedHelperAndEntryKeepTheirPreprocessorScope()
+    {
+        const string fragment = """
+            # ifndef OWN_HELPER
+            #define OWN_HELPER
+            #ifdef MODE
+            float helper() { return 1; }
+            #else
+            float helper() { return 2; }
+            #endif
+            #endif
+            float4 main() : SV_Target { return helper(); }
+            """;
+        string text = Merge(Vertex, fragment);
+        Assert.That(text, Does.Contain(fragment.Replace("main()", "frag()")));
+    }
+
+    [TestCase("#if X\nfloat a;\n#endif")]
+    [TestCase("#if X\nfloat4 helper() { return 1; }")]
+    [TestCase("#else\n#endif")]
+    [TestCase("#if X\n#else\n#else\n#endif")]
+    public void AmbiguousPreprocessorSectionsStayIntact(string section)
+    {
+        string source = section + "\nfloat4 frag() { return 0; }";
+        Assert.That(Merge(Vertex, source), Does.Contain(source));
+    }
+
+    [TestCase("float4 frag() : SV_Target { return 1; }", "pos")]
+    [TestCase("struct stage_in { float2 pos : TEXCOORD0; }; float4 frag(stage_in i) : SV_Target { return i.pos.xyxy; }", "pos_")]
+    [TestCase("struct stage_in { float4 clip : SV_Position; }; float4 frag(stage_in i) : SV_Target { return i.clip; }", "clip")]
+    public void SyntheticVertexAlwaysWritesOneClipPosition(string body, string position)
+    {
+        var pass = new ShaderLab.PassText { Chains = [new ShaderLab.VariantChain { Bodies = [body] }] };
+        var sub = new ShaderLab.SubShaderText { Passes = [pass] };
+        string shader = ShaderLab.Wrap("Test/Fullscreen", "", [sub], []);
+        Assert.That(shader, Does.Contain($"o.{position} = float4(uv * float2("));
+    }
+
+    [Test]
     public void PreparedVariantsShareOneParseForBindingsInputsAndSections()
     {
         const string source = """

@@ -17,19 +17,22 @@ internal sealed class HlslReferences
     internal void Back(string buffer, CbLayout.Member member, int width) =>
         backed[member.Name] = (buffer, member, width);
 
-    internal string Functions(HlslTree.Document doc, string entry)
+    internal string Functions(HlslTree.Document doc, string entry, HashSet<ExternalItemContext> directives)
     {
-        if (doc.Errors != 0) return doc.Source;
+        if (directives == null) return doc.Source;
         var functions = doc.Nodes<FunctionDefinitionContext>().ToArray();
         var definitions = functions.Where(fn => fn.compoundStatement() != null).ToArray();
         var selected = definitions.FirstOrDefault(fn => fn.IDENT().GetText() == entry)
             ?? definitions.FirstOrDefault(fn => fn.IDENT().GetText() == "main")
             ?? (definitions.Length == 1 ? definitions[0] : null);
         var results = new List<string>();
-        foreach (var function in functions)
+        foreach (var item in doc.Root.externalItem())
         {
+            if (directives.Contains(item)) results.Add(doc.Text(item));
+            if (item.functionDefinition() is not { } function) continue;
             var edits = new HlslEdits(doc.Source);
-            if (function == selected && !string.IsNullOrEmpty(entry)) edits.Replace(function.IDENT().Symbol, entry);
+            if (function.IDENT().GetText() == selected?.IDENT().GetText() && !string.IsNullOrEmpty(entry))
+                edits.Replace(function.IDENT().Symbol, entry);
             var skipped = new HashSet<int>();
             foreach (var (reference, binding) in HlslSyntax.References(function))
             {

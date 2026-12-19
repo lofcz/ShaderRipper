@@ -756,11 +756,14 @@ namespace ShaderRipper.Emit
         {
             var sb = new StringBuilder();
             sb.Append("struct fs_out\n{\n");
-            if (fields.Count == 0)
-                sb.Append("\tfloat4 pos : SV_POSITION;\n");
-            else
-                foreach (var f in fields)
-                    sb.Append($"\t{f.type,-7} {f.name,-12} : {f.sem};\n");
+            if (!fields.Any(field => field.sem.Equals("SV_POSITION", StringComparison.OrdinalIgnoreCase)))
+            {
+                string position = "pos";
+                while (fields.Any(field => field.name == position)) position += "_";
+                fields = [("float4", position, "SV_POSITION"), ..fields];
+            }
+            foreach (var f in fields)
+                sb.Append($"\t{f.type,-7} {f.name,-12} : {f.sem};\n");
             sb.Append("};\n\n");
             sb.Append("fs_out vert(uint id : SV_VertexID)\n{\n");
             sb.Append("\tfs_out o;\n");
@@ -770,9 +773,10 @@ namespace ShaderRipper.Emit
             // initialised.
             foreach (var f in fields)
             {
-                if (f.sem == "SV_POSITION")
+                if (f.sem.Equals("SV_POSITION", StringComparison.OrdinalIgnoreCase))
                     sb.Append($"\to.{f.name} = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);\n");
-                else if (f.sem.StartsWith("TEXCOORD", StringComparison.Ordinal))
+                else if (f.sem.StartsWith("TEXCOORD", StringComparison.OrdinalIgnoreCase) &&
+                    f.sem.AsSpan(8).IndexOfAnyExceptInRange('0', '9') < 0)
                 {
                     // A numeric constructor has to be given exactly as many
                     // components as the type has: `float3(uv)` is a GLSL spelling
@@ -901,10 +905,7 @@ namespace ShaderRipper.Emit
         private static bool IsProperty(string name)
         {
             if (string.IsNullOrEmpty(name) || _properties == null || _properties.Count == 0) return false;
-            if (_properties.Contains(name)) return true;
-            // `name[2]` and `name.x` both belong to `name`.
-            int cut = name.IndexOfAny(new[] { '[', '.' });
-            return cut > 0 && _properties.Contains(name[..cut]);
+            return _properties.Contains(name);
         }
 
         /// <summary>
@@ -980,7 +981,8 @@ namespace ShaderRipper.Emit
             var structs = new List<List<string>>();
             var structNames = new HashSet<string>(StringComparer.Ordinal);
             // per stage: register -> (buffer name, members as declared there)
-            var perStage = new List<(Stage stage, HlslTree.Document doc, Dictionary<int, (string name, Dictionary<(int row, int col), CbLayout.Member> rows)> own)>();
+            var perStage = new List<(Stage stage, HlslTree.Document doc, HashSet<HlslParser.ExternalItemContext> directives,
+                Dictionary<int, (string name, Dictionary<(int row, int col), CbLayout.Member> rows)> own)>();
             var globals = new List<string>();
             var seenGlobal = new HashSet<string>(StringComparer.Ordinal);
             var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -993,12 +995,14 @@ namespace ShaderRipper.Emit
             foreach (var (stage, doc) in new[] { (vs, vertex), (ps, fragment) })
             {
                 if (doc == null) continue;
-                var items = HlslTree.Split(doc);
+                var directives = HlslTree.FunctionDirectives(doc);
+                var items = directives == null ? [] : HlslTree.Split(doc);
                 var rebuilt = new HashSet<HlslParser.ExternalItemContext>();
                 var own = new Dictionary<int, (string, Dictionary<(int row, int col), CbLayout.Member>)>();
                 var ownNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var it in items)
                 {
+                    if (directives.Contains(it.Node)) continue;
                     switch (it.Kind)
                     {
                         case "struct":
@@ -1079,7 +1083,7 @@ namespace ShaderRipper.Emit
                 }
                 // Item spans already include comments. Carry inter-item trivia and comments
                 // inside rebuilt buffers separately, since those spans get replaced.
-                if (doc.Errors == 0)
+                if (directives != null)
                 {
                     int item = 0;
                     foreach (var token in doc.Tokens.GetTokens())
@@ -1091,7 +1095,7 @@ namespace ShaderRipper.Emit
                         if (carriedSeen.Add(token.Text)) carried.Add(token.Text);
                     }
                 }
-                perStage.Add((stage, doc, own));
+                perStage.Add((stage, doc, directives, own));
             }
 
             // Slot assignment.  Walk the stages in order (vertex first) and give
@@ -1099,7 +1103,7 @@ namespace ShaderRipper.Emit
             // taken by another buffer, take the lowest free slot at or after it.
             var slotOf = new Dictionary<string, int>(StringComparer.Ordinal);
             var slotOwner = new Dictionary<int, string>();
-            foreach (var (_, _, own) in perStage)
+            foreach (var (_, _, _, own) in perStage)
                 foreach (var reg in own.Keys.OrderBy(k => k))
                 {
                     string name = own[reg].name;
@@ -1213,7 +1217,7 @@ namespace ShaderRipper.Emit
             // Including the file that already declares them is both shorter and
             // correct -- and it is what the original source did.
             bool usingIncludes = UnityIncludes.Enabled;
-            bool helperInclude = usingIncludes && perStage.Any(stage => stage.doc.Errors == 0 &&
+            bool helperInclude = usingIncludes && perStage.Any(stage => stage.directives != null &&
                 stage.doc.Nodes<HlslParser.CallExprContext>().Any(call =>
                     call.postfixExpression() is HlslParser.PrimaryExprContext fn &&
                     fn.GetText() is "TRANSFORM_TEX" or "UnityObjectToClipPos" or "UnityObjectToWorldNormal"));
@@ -1384,7 +1388,7 @@ namespace ShaderRipper.Emit
                 outp.Add("");
             }
 
-            foreach (var (stage, doc, own) in perStage)
+            foreach (var (stage, doc, directives, own) in perStage)
             {
                 var references = new HlslReferences();
                 foreach (var kv in own)
@@ -1432,7 +1436,7 @@ namespace ShaderRipper.Emit
                     }
                 }
                 foreach (var kv in includeAccesses) references.Aliases[kv.Key] = kv.Value;
-                string fn = references.Functions(doc, stage.Entry);
+                string fn = references.Functions(doc, stage.Entry, directives);
                 outp.AddRange(Reindent(fn.Split('\n').ToList(), 0));
                 outp.Add("");
             }
