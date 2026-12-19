@@ -113,6 +113,70 @@ public class TransformSyntaxTests
     }
 
     [Test]
+    public void MatrixMetadataDoesNotOverrideNestedLocalShadowing()
+    {
+        var parser = new GlslParser(new CommonTokenStream(new GlslLexer(new AntlrInputStream("""
+            uniform vec4 M[4];
+            out vec4 o;
+            vec4 r;
+            void helper(vec4 M[4]) {
+                r = M[0] * v.x; r += M[1] * v.y;
+            }
+            void main() {
+                if (useLocal) {
+                    vec4 M[4];
+                    r = M[0] * v.x; r += M[1] * v.y;
+                }
+                for (vec4 M[4]; more; ) {
+                    r = M[0] * v.x; r += M[1] * v.y;
+                }
+                r = M[0] * v.x; r += M[1] * v.y;
+                r += M[2] * v.z; o = r + M[3];
+            }
+            """))));
+        var unit = parser.translationUnit();
+        Assert.That(parser.NumberOfSyntaxErrors, Is.Zero);
+        var functions = unit.externalItem().Select(e => e.functionDefinition()).Where(f => f != null).ToArray();
+        var main = functions[1].compoundStatement();
+        var blocks = HlslTree.Descendants<GlslParser.CompoundStatementContext>(unit).ToArray();
+        Assert.That(blocks.Length, Is.EqualTo(4));
+        foreach (var body in blocks)
+        {
+            var plan = GlslTransforms.Plan(new GlslFlow.Block(body), n => n, [], null, ["M"]);
+            if (body != main) Assert.That(plan.Replacements, Is.Empty);
+            else Assert.That(plan.Replacements[main.statement()[^1]], Is.EqualTo("o = mul(M, float4(v.xyz, 1.0));"));
+        }
+    }
+
+    [TestCase("v.y++")]
+    [TestCase("(v.y = newValue)")]
+    [TestCase("readAndModify(v)")]
+    [TestCase("v[i++]")]
+    [TestCase("c ? v.z : v.y")]
+    public void SideEffectsAndConditionalWeightsPreventFolding(string weight)
+    {
+        string body = $"t = M[0] * v.x; t += M[1] * {weight};";
+        var changes = GlslTransforms.Plan(Glsl(body), n => n, [], null, ["M"]).Replacements;
+        Assert.That(changes, Is.Empty);
+        string source = "float4x4 M; void f() {" + body + "}";
+        Assert.That(MatrixChain.FoldText(source, true), Is.EqualTo(source));
+    }
+
+    [Test]
+    public void OutputAndLiveScratchSurviveRenamedAccumulationAcrossBranches()
+    {
+        const string product = "r = M[0] * v.x; r += M[1] * v.y; r += M[2] * v.z; o = r + M[3];";
+        foreach (string body in new[] {
+            product,
+            "vec4 r;" + product + "if(c) y = r;",
+            "vec4 r;" + product + "touch(r);",
+            "vec4 r;" + product + "o.z = r.x;",
+            "vec4 r;" + product + "r.yzw = o.yzw; y = r.x;"
+        })
+            Assert.That(GlslTransforms.Plan(Glsl(body), n => n, [], null, ["M"]).Replacements, Is.Empty);
+    }
+
+    [Test]
     public void ParameterShadowingAndStrictVariablesPreventUnsafeTransforms()
     {
         const string product = "t = M[0] * v.x; t = M[1] * v.y + t;";

@@ -28,46 +28,39 @@ internal static class GlslTransforms
         static bool Strict(G.FullySpecifiedTypeContext type) =>
             type.typeQualifier().Any(q => q.Start.Type is G.PRECISE or G.VOLATILE or G.SHARED or G.COHERENT);
 
-        void Observe(G.DeclarationContext declaration, int? localAt)
+        foreach (var binding in GlslBindings.Locals(block.Context))
+            scratch.TryAdd(Map(binding.Name), binding.StatementIndex);
+
+        var ancestor = block.Context.Parent;
+        while (ancestor != null && ancestor is not G.FunctionDefinitionContext) ancestor = ancestor.Parent;
+        if (ancestor is G.FunctionDefinitionContext f && f.Parent?.Parent is G.TranslationUnitContext unit)
         {
-            if (declaration is not G.VariableDeclContext d) return;
-            foreach (var v in d.declaratorList().declarator())
+            bool main = f.compoundStatement() == block.Context && f.IDENT().GetText() == "main";
+            foreach (var item in unit.externalItem())
             {
-                string id = v.IDENT().GetText();
-                if (Strict(d.fullySpecifiedType())) sensitive.Add(id);
-                else if (localAt is int index &&
-                         d.fullySpecifiedType().typeQualifier().All(q => q.precisionQualifier() != null))
-                    scratch.TryAdd(Map(id), index);
+                if (item.declaration() is not G.VariableDeclContext d) continue;
+                foreach (var v in d.declaratorList().declarator())
+                {
+                    string id = v.IDENT().GetText();
+                    if (Strict(d.fullySpecifiedType())) sensitive.Add(id);
+                    // Unqualified globals in main are per-invocation scratch, never shader outputs.
+                    else if (main && d.fullySpecifiedType().typeQualifier().All(q => q.precisionQualifier() != null))
+                        scratch.TryAdd(Map(id), -1);
+                }
             }
         }
 
-        for (var scope = (Antlr4.Runtime.ParserRuleContext)block.Context; scope != null;
-             scope = scope.Parent as Antlr4.Runtime.ParserRuleContext)
-        {
-            if (scope is G.CompoundStatementContext body)
-            {
-                var statements = body.statement();
-                for (int i = 0; i < statements.Length; i++)
-                    if (statements[i] is G.SimpleStmtContext s)
-                        Observe(s.simpleStatement().declaration(), body == block.Context ? i : null);
-            }
-            if (scope is G.FunctionDefinitionContext f)
-            {
-                foreach (var p in f.parameterList()?.parameterDeclaration() ?? [])
-                    if (Strict(p.fullySpecifiedType())) sensitive.Add(p.IDENT()?.GetText());
-                // Unqualified globals in main are per-invocation scratch, never shader outputs.
-                bool main = f.compoundStatement() == block.Context && f.IDENT().GetText() == "main";
-                if (f.Parent?.Parent is G.TranslationUnitContext unit)
-                    foreach (var item in unit.externalItem()) Observe(item.declaration(), main ? -1 : null);
-                break;
-            }
-        }
+        bool Sensitive(Antlr4.Runtime.ParserRuleContext node, string id) =>
+            GlslBindings.Lookup(node, id) is { } binding ? Strict(binding.Type) : sensitive.Contains(id);
+
+        bool LocalArrayOrVector(F.Index i) => i.Receiver is F.Variable v &&
+            GlslBindings.Lookup(v.Node, v.Name) is { IsMatrix: false };
 
         Expr Read(F.Expr e) => e switch
         {
-            F.Variable v when !sensitive.Contains(v.Name) => new Ref(Map(v.Name)),
+            F.Variable v when !Sensitive(v.Node, v.Name) => new Ref(Map(v.Name)),
             F.Member m => Member(Read(m.Receiver), m.Field),
-            F.Index i => Index(Read(i.Receiver), Read(i.Subscript)),
+            F.Index i when !LocalArrayOrVector(i) => Index(Read(i.Receiver), Read(i.Subscript)),
             F.Literal l when l.Token.Type is G.INTCONSTANT or G.FLOATCONSTANT => new Number(l.Token.Text),
             F.Unary { Op: G.DASH, Operand: F.Literal l } => new Number("-" + l.Token.Text),
             F.Call c => Call(c.Name, c.Args.Select(Read).ToArray()),
@@ -87,7 +80,7 @@ internal static class GlslTransforms
                 s.simpleStatement().expression() is not { } expression) return null;
             if (expression.assignmentExpression() is [G.AddAssignExprContext add])
                 return Accumulate(Read(F.Read(add.unaryExpression())), Read(F.Read(add.assignmentExpression())));
-            if (block.Statements[index] is not { } a || sensitive.Contains(a.Target.Name)) return null;
+            if (block.Statements[index] is not { } a || Sensitive(node, a.Target.Name)) return null;
             return Assign(new Ref(Map(a.Target.Name), a.Target.Lanes), Read(a.Value));
         }
 
