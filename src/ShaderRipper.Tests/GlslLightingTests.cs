@@ -8,6 +8,64 @@ namespace ShaderRipper.Tests;
 public class GlslLightingTests
 {
     [Test]
+    public void MatrixArrayKeepsTheMatrixAndColumnIndices()
+    {
+        var result = GlslTranslator.Translate("""
+            #ifdef VERTEX
+            uniform vec4 hlslcc_mtx4x4_Bones[16];
+            void main()
+            {
+                gl_Position = hlslcc_mtx4x4_Bones[9];
+            }
+            #endif
+            """);
+
+        Assert.That(result.ParseErrors, Is.Zero);
+        Assert.That(result.Hlsl, Does.Contain("float4x4 _Bones[4];"));
+        Assert.That(result.Hlsl, Does.Contain("_Bones[2]._m01_m11_m21_m31"));
+    }
+
+    [TestCase("sampler2DShadow", "Texture2D", "textureLod(hlslcc_zcmp_ShadowMapTexture, uv, 0.0)",
+        "SampleCmpLevelZero(sampler_ShadowMapTexture, (uv).xy, (uv).z)")]
+    [TestCase("samplerCubeShadow", "TextureCube", "texture(hlslcc_zcmp_ShadowMapTexture, uv)",
+        "SampleCmp(sampler_ShadowMapTexture, (uv).xyz, (uv).w)")]
+    public void ComparisonSamplerRecoversBindingAndDepth(string type, string texture, string call, string hlsl)
+    {
+        var result = GlslTranslator.Translate($$"""
+            #ifdef FRAGMENT
+            uniform {{type}} hlslcc_zcmp_ShadowMapTexture;
+            out vec4 SV_Target0;
+            void main()
+            {
+                vec4 uv = vec4(0.0);
+                SV_Target0.x = {{call}};
+            }
+            #endif
+            """);
+
+        Assert.That(result.ParseErrors, Is.Zero);
+        Assert.That(result.Hlsl, Does.Contain(texture + "<float> _ShadowMapTexture;"));
+        Assert.That(result.Hlsl, Does.Contain("SamplerComparisonState sampler_ShadowMapTexture;"));
+        Assert.That(result.Hlsl, Does.Contain("_ShadowMapTexture." + hlsl));
+        Assert.That(result.Hlsl, Does.Not.Contain("hlslcc_zcmp"));
+    }
+
+    [Test]
+    public void ComparisonSamplerNeverSilentlyChangesLod()
+    {
+        Assert.Throws<NotSupportedException>(() => GlslTranslator.Translate("""
+            #ifdef FRAGMENT
+            uniform sampler2DShadow _Shadow;
+            out vec4 SV_Target0;
+            void main()
+            {
+                SV_Target0.x = textureLod(_Shadow, vec3(0.0), 2.0);
+            }
+            #endif
+            """));
+    }
+
+    [Test]
     public void ProbeVolumeUsesTheTierSelectedByUnityCg()
     {
         var result = GlslTranslator.Translate("""

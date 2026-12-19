@@ -36,6 +36,7 @@ namespace ShaderRipper.Emit
         private readonly HashSet<string> _samplers = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _samplerKind = new(StringComparer.Ordinal);
         private readonly HashSet<string> _matrixColumns = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _packedMatrixArrays = new(StringComparer.Ordinal);
         /// <summary>
         /// Is this a name Unity synthesises for a texture property?
         ///
@@ -891,7 +892,7 @@ namespace ShaderRipper.Emit
 
                     bool columnArray = nm.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal);
                     string memberType = columnArray ? "float4x4" : type;
-                    if (columnArray) arr = "";
+                    if (columnArray) arr = MatrixArraySuffix(mapped, arr);
                     if (memberType == "float4x4" && tarr.Length == 0 && arr.Length == 0) _matrixColumns.Add(mapped);
                     members.Add($"{memberType}|{mapped}{tarr}{arr}");
                 }
@@ -1031,6 +1032,18 @@ namespace ShaderRipper.Emit
         private readonly HashSet<string> _structs = new(StringComparer.Ordinal);
         private int _cbIndex;
 
+        // HLSLcc flattens float4x4[N] to 4*N float4 columns. Keep the
+        // matrix dimension so an indexed read never folds into mul(array, v).
+        private string MatrixArraySuffix(string name, string suffix)
+        {
+            if (int.TryParse(suffix.Trim('[', ']'), out int columns) && columns > 4 && columns % 4 == 0)
+            {
+                _packedMatrixArrays.Add(name);
+                return $"[{columns / 4}]";
+            }
+            return "";
+        }
+
         private void ReadVariables(GlslParser.VariableDeclContext v)
         {
             var type = v.fullySpecifiedType();
@@ -1051,10 +1064,11 @@ namespace ShaderRipper.Emit
                 string arr = "";
                 string raw = d.GetText();
                 int br = raw.IndexOf('[');
-                if (br >= 0 && !matrix)
+                if (br >= 0)
                 {
                     int close = raw.IndexOf(']', br);
                     if (close > br) arr = raw[br..(close + 1)];
+                    if (matrix) arr = MatrixArraySuffix(name, arr);
                 }
 
                 if (storage == "uniform")
@@ -1118,7 +1132,9 @@ namespace ShaderRipper.Emit
                 bool knownShape = TextureShapes.TryGetValue(type, out var shape);
                 string tex = knownShape ? shape.ObjectType : "Texture2D";
                 _sb.Append(tex).Append(' ').Append(name).Append(";\n");
-                if (!knownShape || shape.Mipmapped)
+                if (IsShadow(type))
+                    _sb.Append("SamplerComparisonState sampler").Append(name).Append(";\n");
+                else if (!knownShape || shape.Mipmapped)
                     _sb.Append("SamplerState sampler_").Append(name).Append(";\n");
             }
             // Names already declared inside a cbuffer must not be declared again:
@@ -1685,6 +1701,16 @@ namespace ShaderRipper.Emit
         {
             switch (ctx)
             {
+                case GlslParser.IndexExprContext access when _packedMatrixArrays.Count > 0:
+                {
+                    string raw = access.postfixExpression().GetText();
+                    string name = Identifier(raw) ?? raw;
+                    if (!_packedMatrixArrays.Contains(name)) return null;
+                    string index = Render(access.expression());
+                    if (int.TryParse(index, out int column) && column >= 0)
+                        return Resolve.CbResolver.MatrixColumn($"{name}[{column / 4}]", column % 4, 4);
+                    return $"transpose({name}[({index}) / 4])[({index}) % 4]";
+                }
                 case GlslParser.NamedCallContext nc: return Call(nc.IDENT().GetText(), Args(nc.functionArgumentList()));
                 case GlslParser.ConstructorCallContext cc:
                     return Ctor(Render(cc.typeSpecifierNonArray()), Args(cc.functionArgumentList()));
@@ -1746,6 +1772,17 @@ namespace ShaderRipper.Emit
                 "texture1DLod" or "texture2DLod" or "texture3DLod" or "textureCubeLod" => "textureLod",
                 _ => name,
             };
+            if ((name == "texture" && args.Count == 2 || name == "textureLod" && args.Count == 3)
+                && _samplerKind.TryGetValue(args[0], out string comparison) && IsShadow(comparison))
+            {
+                if (name == "textureLod" && (!double.TryParse(args[2], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double lod) || lod != 0))
+                    throw new NotSupportedException("A comparison sample with nonzero or dynamic LOD cannot use SampleCmpLevelZero.");
+                string method = name == "textureLod" ? "SampleCmpLevelZero" : "SampleCmp";
+                string position = comparison == "sampler2DShadow" ? "xy" : "xyz";
+                string depth = comparison == "sampler2DShadow" ? "z" : "w";
+                return $"{args[0]}.{method}(sampler{args[0]}, ({args[1]}).{position}, ({args[1]}).{depth})";
+            }
             if (name is "texture" && args.Count is 2 or 3 && _samplers.Contains(args[0]))
             {
                 string sampler = args[0];
@@ -1849,11 +1886,15 @@ namespace ShaderRipper.Emit
                                                     bool Offsets = true, bool Mipmapped = true,
                                                     bool Multisampled = false);
 
+        private static bool IsShadow(string type) => type is "sampler2DShadow" or "samplerCubeShadow";
+
         private static readonly Dictionary<string, TextureShape> TextureShapes = new(StringComparer.Ordinal)
         {
             ["sampler1D"] = new("Texture1D", 1),
             ["sampler1DArray"] = new("Texture1DArray", 2),
             ["sampler2D"] = new("Texture2D", 2),
+            ["sampler2DShadow"] = new("Texture2D<float>", 2),
+            ["samplerCubeShadow"] = new("TextureCube<float>", 2, Offsets: false),
             ["sampler2DArray"] = new("Texture2DArray", 3),
             ["sampler3D"] = new("Texture3D", 3),
             ["samplerCube"] = new("TextureCube", 2, Offsets: false),
@@ -1993,6 +2034,7 @@ namespace ShaderRipper.Emit
                 }
             }
             if (s.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal)) return s["hlslcc_mtx4x4".Length..];
+            if (s.StartsWith("hlslcc_zcmp", StringComparison.Ordinal)) return s["hlslcc_zcmp".Length..];
             // A stripped marker with no other rule still changed the name: the
             // caller's `?? raw` fallback must see the stripped spelling, or the
             // block member goes out prefixed while every reference is bare.
