@@ -65,6 +65,20 @@ public class DxbcContainerTests
     private static byte[] Payload(params byte[] values) => values;
 
     [Test]
+    public void ParallelManagedDisassembliesReturnTheSameShader()
+    {
+        var program = new byte[12];
+        Magic(program, 0, 0x10040); // vs_4_0
+        Magic(program, 4, 3);
+        Magic(program, 8, 0x0100003e); // ret
+        var shader = Build(("SHDR", program));
+        var results = new string[128];
+        Parallel.For(0, results.Length, i => results[i] = BlobTool.ManagedDisassemble(shader));
+        Assert.That(results[0], Does.Contain("vs_4_0"));
+        Assert.That(results.Distinct().Count(), Is.EqualTo(1));
+    }
+
+    [Test]
     public void RdefGoesFirstAndEveryOtherChunkSurvives()
     {
         var original = Build(("ISGN", Payload(1, 2, 3, 4)),

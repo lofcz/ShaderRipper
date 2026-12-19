@@ -583,14 +583,20 @@ namespace ShaderRipper.Data
         return s;
     }
 
+    // DXDecompiler mutates shared lookup tables during disassembly. Limit the
+    // critical section to that library and leave native translation parallel.
+    private static readonly object ManagedDisassemblyGate = new();
+
     /// <summary>Managed DXDecompiler disassembly of a DXBC container; null on
     /// failure.  Output matches d3dcompiler's style closely enough to diff.</summary>
-    private static string ManagedDisassemble(byte[] container)
+    internal static string ManagedDisassemble(byte[] container)
     {
         try
         {
-            var bc = new DXDecompiler.BytecodeContainer(container);
-            string s = NormalizeLiterals(bc.ToString());
+            string text;
+            lock (ManagedDisassemblyGate)
+                text = new DXDecompiler.BytecodeContainer(container).ToString();
+            string s = NormalizeLiterals(text);
             return string.IsNullOrEmpty(s) ? null : s;
         }
         catch (Exception e)
