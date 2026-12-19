@@ -1625,8 +1625,8 @@ public partial class GlslParser : Parser {
 	public partial class LayoutQualifierIdContext : ParserRuleContext {
 		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode IDENT() { return GetToken(GlslParser.IDENT, 0); }
 		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode ASSIGN() { return GetToken(GlslParser.ASSIGN, 0); }
-		[System.Diagnostics.DebuggerNonUserCode] public ExpressionContext expression() {
-			return GetRuleContext<ExpressionContext>(0);
+		[System.Diagnostics.DebuggerNonUserCode] public ConditionalExpressionContext conditionalExpression() {
+			return GetRuleContext<ConditionalExpressionContext>(0);
 		}
 		public LayoutQualifierIdContext(ParserRuleContext parent, int invokingState)
 			: base(parent, invokingState)
@@ -1659,7 +1659,7 @@ public partial class GlslParser : Parser {
 				State = 265;
 				Match(ASSIGN);
 				State = 266;
-				expression();
+				conditionalExpression();
 				}
 			}
 
@@ -3495,29 +3495,27 @@ public partial class GlslParser : Parser {
 	public ExpressionContext expression() {
 		ExpressionContext _localctx = new ExpressionContext(Context, State);
 		EnterRule(_localctx, 70, RULE_expression);
+		int _la;
 		try {
-			int _alt;
 			EnterOuterAlt(_localctx, 1);
 			{
 			State = 456;
 			assignmentExpression();
 			State = 461;
 			ErrorHandler.Sync(this);
-			_alt = Interpreter.AdaptivePredict(TokenStream,46,Context);
-			while ( _alt!=2 && _alt!=global::Antlr4.Runtime.Atn.ATN.INVALID_ALT_NUMBER ) {
-				if ( _alt==1 ) {
-					{
-					{
-					State = 457;
-					Match(COMMA);
-					State = 458;
-					assignmentExpression();
-					}
-					} 
+			_la = TokenStream.LA(1);
+			while (_la==COMMA) {
+				{
+				{
+				State = 457;
+				Match(COMMA);
+				State = 458;
+				assignmentExpression();
+				}
 				}
 				State = 463;
 				ErrorHandler.Sync(this);
-				_alt = Interpreter.AdaptivePredict(TokenStream,46,Context);
+				_la = TokenStream.LA(1);
 			}
 			}
 		}
@@ -5553,7 +5551,7 @@ public partial class GlslParser : Parser {
 		5,135,0,0,254,259,3,34,17,0,255,256,5,142,0,0,256,258,3,34,17,0,257,255,
 		1,0,0,0,258,261,1,0,0,0,259,257,1,0,0,0,259,260,1,0,0,0,260,262,1,0,0,
 		0,261,259,1,0,0,0,262,263,5,136,0,0,263,33,1,0,0,0,264,267,5,114,0,0,265,
-		266,5,146,0,0,266,268,3,70,35,0,267,265,1,0,0,0,267,268,1,0,0,0,268,35,
+		266,5,146,0,0,266,268,3,74,37,0,267,265,1,0,0,0,267,268,1,0,0,0,268,35,
 		1,0,0,0,269,275,3,38,19,0,270,272,5,137,0,0,271,273,3,70,35,0,272,271,
 		1,0,0,0,272,273,1,0,0,0,273,274,1,0,0,0,274,276,5,138,0,0,275,270,1,0,
 		0,0,275,276,1,0,0,0,276,37,1,0,0,0,277,278,7,5,0,0,278,39,1,0,0,0,279,

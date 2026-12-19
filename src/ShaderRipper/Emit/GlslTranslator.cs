@@ -239,7 +239,7 @@ namespace ShaderRipper.Emit
         /// stage would define the shared names twice, and one built from the vertex
         /// stage alone leaves the fragment's properties undeclared.
         ///
-        /// Per <see cref="Translate"/> call, not static: the two stages of one payload
+        /// Per <see cref="Translate(string,ICollection{string})"/> call, not static: the two stages of one payload
         /// share it, two payloads must not -- a static made the content of a shader
         /// exported with <c>--jobs</c> depend on its neighbour.
         /// </summary>
@@ -263,20 +263,12 @@ namespace ShaderRipper.Emit
         /// </summary>
         private static string VaryingSemantic(string name, List<(string type, string name, string semantic)> used)
         {
-            var m = System.Text.RegularExpressions.Regex.Match(name,
-                @"^(?:vs_|ps_)?(?:in_)?([A-Za-z]+?)(\d*)$");
-            if (m.Success)
+            var (stem, idx) = SemanticParts(name, varying: true);
+            switch (stem)
             {
-                string stem = m.Groups[1].Value.ToLowerInvariant();
-                string idx = m.Groups[2].Value;
-                string semantic = stem switch
-                {
-                    "color" => "COLOR" + (idx.Length > 0 ? idx : "0"),
-                    "normal" => "NORMAL",
-                    "tangent" => "TANGENT",
-                    _ => null,
-                };
-                if (semantic != null) return semantic;
+                case "COLOR": return "COLOR" + (idx.Length > 0 ? idx : "0");
+                case "NORMAL": return "NORMAL";
+                case "TANGENT": return "TANGENT";
             }
             // Positional fallback: the lowest TEXCOORD index no previous varying
             // took, whether by name or by allocation.
@@ -292,69 +284,36 @@ namespace ShaderRipper.Emit
         /// </summary>
         private readonly HashSet<string> _usedNames = new(StringComparer.Ordinal);
 
-        private GlslParser.TranslationUnitContext _unit;
-
-        private GlslTranslator(string src, bool vertex, HashSet<string> props,
+        private GlslTranslator(string src, GlslSource.Stage stage, HashSet<string> props,
                                Dictionary<string, string> materialUnion)
         {
             _src = src;
-            _vertex = vertex;
+            _vertex = stage.Vertex;
             _props = props ?? new HashSet<string>(StringComparer.Ordinal);
             _materialUnion = materialUnion;
-            // GPU-instancing built-ins need real entry parameters (SV_InstanceID
-            // / SV_VertexID); a static global cannot be seeded from a parameter,
-            // so the entry grows arguments and the prologue aliases them.
-            _usesInstance = src.Contains("gl_InstanceID", StringComparison.Ordinal);
-            _usesVertex = src.Contains("gl_VertexID", StringComparison.Ordinal);
-            // gl_FragCoord is rewritten to sv_position (see the identifier map),
-            // and that rewritten reference needs the SV_Position input.
-            _usesSvPosition = !_vertex && src.Contains("gl_FragCoord", StringComparison.Ordinal);
-            _usesSampleId = !_vertex && src.Contains("gl_SampleID", StringComparison.Ordinal);
-            // A depth-only pass writes gl_FragDepth; HLSL has no such variable, so
-            // the value has to leave through an `SV_Depth` out parameter.
-            _usesFragDepth = !_vertex && src.Contains("gl_FragDepth", StringComparison.Ordinal);
-
-            // GLSL built-ins with no HLSL spelling are routed through synthesized
-            // helpers.  The helper has to be in the file BEFORE the body renders,
-            // and `Call` only fires while the body renders -- so the need is read
-            // off the source here.  The lookbehind keeps HLSLcc's own prefixed
-            // helpers (`int_bitfieldInsert`) from triggering it.
-            if (System.Text.RegularExpressions.Regex.IsMatch(src, @"(?<![A-Za-z0-9_])bitfieldInsert\s*\("))
-                _synthHelpers.Add("bitfieldInsert");
-            if (System.Text.RegularExpressions.Regex.IsMatch(src, @"(?<![A-Za-z0-9_])bitfieldExtract\s*\("))
-                _synthHelpers.Add("bitfieldExtract");
-            if (System.Text.RegularExpressions.Regex.IsMatch(src, @"(?<![A-Za-z0-9_])atomicAdd\s*\("))
-                _synthHelpers.Add("atomicAdd");
-
-            // Every identifier in the payload, so EngineBuiltins can declare the
-            // engine's own names exactly when the body mentions them.  A GLSL
-            // built-in is recorded under its HLSL name as well: the body says
-            // `gl_ViewID_OVR`, the emitted code says `unity_StereoEyeIndex`, and
-            // it is the emitted name that has to exist.
-            //
-            // HLSLcc's `hlslcc_mtx4x4` prefix is stripped by the identifier map, so
-            // the STRIPPED spelling is what the emitted body spells -- and
-            // therefore what has to be looked up.  Recording only the prefixed form
-            // made `unity_ProbeVolumeWorldToObject` invisible to EngineBuiltins
-            // even though the payload mentions it 88 times.
-            foreach (System.Text.RegularExpressions.Match m in
-                     System.Text.RegularExpressions.Regex.Matches(src, @"\b[A-Za-z_]\w*\b"))
-            {
-                string word = m.Value;
-                _usedNames.Add(word);
-                if (Renamed.TryGetValue(word, out var mappedName))
-                    _usedNames.Add(mappedName);
-                foreach (string prefix in new[] { "hlslcc_mtx4x4", "hlslcc_mtx3x3", "hlslcc_mtx2x2" })
-                    if (word.StartsWith(prefix, StringComparison.Ordinal))
-                        _usedNames.Add(word[prefix.Length..]);
-            }
+            Read(stage.Syntax);
         }
 
-        private readonly bool _usesInstance;
-        private readonly bool _usesVertex;
-        private readonly bool _usesSvPosition;
-        private readonly bool _usesSampleId;
-        private readonly bool _usesFragDepth;
+        // Only identifier expressions use globals. Field selectors, declaration
+        // labels, comments and preprocessor text do not imply an engine binding.
+        private void CollectReferences(ParserRuleContext node)
+        {
+            if (node is GlslParser.IdentifierContext id)
+            {
+                string symbol = id.IDENT().GetText();
+                _usedNames.Add(symbol);
+                if (Identifier(symbol) is string mapped) _usedNames.Add(mapped);
+                return;
+            }
+            for (int i = 0; i < node.ChildCount; ++i)
+                if (node.GetChild(i) is ParserRuleContext child) CollectReferences(child);
+        }
+
+        private bool _usesInstance => _usedNames.Contains("gl_InstanceID");
+        private bool _usesVertex => _usedNames.Contains("gl_VertexID");
+        private bool _usesSvPosition => !_vertex && _usedNames.Contains("gl_FragCoord");
+        private bool _usesSampleId => !_vertex && _usedNames.Contains("gl_SampleID");
+        private bool _usesFragDepth => !_vertex && _usedNames.Contains("gl_FragDepth");
 
         private static readonly Dictionary<string, string> ProbeVolume = new(StringComparer.Ordinal)
         {
@@ -376,7 +335,10 @@ namespace ShaderRipper.Emit
         /// and the entry points become `vert` / `frag` — the names the ShaderLab
         /// wrapper's pragmas refer to.
         /// </summary>
-        public static Result Translate(string glsl, ICollection<string> properties = null)
+        public static Result Translate(string glsl, ICollection<string> properties = null) =>
+            Translate(new GlslSource(glsl), properties);
+
+        internal static Result Translate(GlslSource source, ICollection<string> properties)
         {
             var r = new Result();
             var globals = new List<string>();
@@ -394,17 +356,17 @@ namespace ShaderRipper.Emit
             var synthNeeded = new SortedSet<string>(StringComparer.Ordinal);
 
             GlslTranslator vertexStage = null;
-            foreach (var (stage, text) in Branches(glsl))
+            r.ParseErrors = source.Errors;
+            if (source.Errors > 0 || source.Stages.Count == 0) return r;
+            foreach (var stage in source.Stages)
             {
-                if (text == null) continue;
-                bool vertex = stage == "VERTEX";
-                var t = new GlslTranslator(text, vertex, props, materialUnion);
+                bool vertex = stage.Vertex;
+                var t = new GlslTranslator(source.Text, stage, props, materialUnion);
                 if (!vertex && vertexStage != null)
                 {
                     t._varyingOut.AddRange(vertexStage._varyingOut);
                     t._depth.Varyings.UnionWith(vertexStage._depth.Varyings);
                 }
-                t.Read();
                 r.ParseErrors += t._r.ParseErrors;
                 if (t._r.ParseErrors > 0) continue;
                 r.Todo += t._r.Todo;
@@ -702,56 +664,10 @@ namespace ShaderRipper.Emit
             return sp >= 0 ? decl[(sp + 1)..].Trim() : decl;
         }
 
-        /// <summary>
-        /// Split `#ifdef VERTEX` / `#ifdef FRAGMENT`.  The preprocessor is
-        /// deliberately not modelled by the grammar (a directive is one opaque
-        /// line), so the branch boundaries are the caller's business — the same
-        /// split the stored payload itself uses.
-        /// </summary>
-        private static IEnumerable<(string stage, string text)> Branches(string glsl)
+        private void Read(GlslParser.TranslationUnitContext unit)
         {
-            foreach (var stage in new[] { "VERTEX", "FRAGMENT" })
-                yield return (stage, Branch(glsl, stage));
-        }
-
-        private static string Branch(string glsl, string stage)
-        {
-            if (glsl == null) return null;
-            string head = "#ifdef " + stage;
-            int at = glsl.IndexOf(head, StringComparison.Ordinal);
-            if (at < 0) return null;
-            at += head.Length;
-            int depth = 0;
-            for (int i = at; i < glsl.Length;)
-            {
-                int eol = glsl.IndexOf('\n', i);
-                if (eol < 0) eol = glsl.Length;
-                string line = glsl[i..eol].Trim();
-                if (line.StartsWith("#if")) depth++;
-                else if (line.StartsWith("#endif"))
-                {
-                    if (depth == 0) return glsl[at..i];
-                    depth--;
-                }
-                i = eol + 1;
-            }
-            return glsl[at..];
-        }
-
-        // ------------------------------------------------------------------ read
-
-        private void Read()
-        {
-            var lexer = new GlslLexer(new AntlrInputStream(_src));
-            lexer.RemoveErrorListeners();
-            var parser = new GlslParser(new CommonTokenStream(lexer));
-            var errors = new Counter();
-            parser.RemoveErrorListeners();
-            parser.AddErrorListener(errors);
-            _unit = parser.translationUnit();
-            _r.ParseErrors = errors.Count;
-
-            foreach (var item in _unit.externalItem())
+            CollectReferences(unit);
+            foreach (var item in unit.externalItem())
             {
                 var decl = item.declaration();
                 if (decl is GlslParser.VariableDeclContext v) { ReadVariables(v); continue; }
@@ -1108,15 +1024,7 @@ namespace ShaderRipper.Emit
         private static string TypeText(GlslParser.FullySpecifiedTypeContext t) =>
             t.typeSpecifier()?.GetText() ?? "float";
 
-        private sealed class Counter : BaseErrorListener
-        {
-            public int Count;
-            public override void SyntaxError(System.IO.TextWriter output, IRecognizer recognizer,
-                                             IToken offendingSymbol, int line, int charPositionInLine,
-                                             string msg, RecognitionException e) => Count++;
-        }
-
-        // ------------------------------------------------------------------ emit
+        // ---- emission ----
 
         private string Emit()
         {
@@ -1574,13 +1482,20 @@ namespace ShaderRipper.Emit
         /// is COLOR0, `in_TEXCOORD1` is TEXCOORD1.  Anything unrecognised falls back
         /// to a positional TEXCOORD, which is what Unity binds last.
         /// </summary>
+        private static (string Stem, string Index) SemanticParts(string value, bool varying)
+        {
+            ReadOnlySpan<char> name = value;
+            if (varying && (name.StartsWith("vs_") || name.StartsWith("ps_"))) name = name[3..];
+            if (name.StartsWith("in_")) name = name[3..];
+            int i = 0;
+            while (i < name.Length && char.IsAsciiLetter(name[i])) ++i;
+            if (i == 0 || name[i..].IndexOfAnyExceptInRange('0', '9') >= 0) return ("", "");
+            return (name[..i].ToString().ToUpperInvariant(), name[i..].ToString());
+        }
+
         private static string InputSemantic(string name, int index)
         {
-            string n = name.StartsWith("in_", StringComparison.Ordinal) ? name[3..] : name;
-            var m = System.Text.RegularExpressions.Regex.Match(n, @"^([A-Za-z]+)(\d*)$");
-            if (!m.Success) return "TEXCOORD" + index;
-            string stem = m.Groups[1].Value.ToUpperInvariant();
-            string idx = m.Groups[2].Value;
+            var (stem, idx) = SemanticParts(name, varying: false);
             return stem switch
             {
                 "POSITION" => "POSITION",

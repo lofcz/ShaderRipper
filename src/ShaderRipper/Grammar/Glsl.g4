@@ -170,7 +170,7 @@ layoutQualifier
     ;
 
 layoutQualifierId
-    : IDENT (ASSIGN expression)?
+    : IDENT (ASSIGN conditionalExpression)?
     ;
 
 typeSpecifier

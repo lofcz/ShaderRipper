@@ -5,7 +5,6 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using ShaderRipper.Data;
 using ShaderRipper.Emit;
 using ShaderRipper.Resolve;
@@ -1412,61 +1411,10 @@ namespace ShaderRipper.Game
             // in the same property order, so location N names tN.  A
             // Windows-only build has no GL-family slot, and the DXBC route then
             // falls back to reflection and (honestly noted) inference.
-            var glslFs = new Dictionary<int, string>();
-            var glslVs = new Dictionary<int, string>();
-            // GLSL 顶点声明的 attribute 语义名：location N 的 in_COLOR0 意味着 COLOR0。
-            // Vulkan 模块只记录 location 序号，其声明顺序与 GL 构建相同（两者由同一
-            // 个 USC 反射表驱动），因此这是 N→语义 映射唯一存活的副本。
-            var glslAttr = CollectGlslAttributes(sh);
-            if (Environment.GetEnvironmentVariable("SHADERRIP_ATTRDBG") == "1")
-                Console.Error.WriteLine($"[glslattr] in=[{string.Join(",", glslAttr.Inputs)}] interp=[{string.Join(",", glslAttr.Interpolators)}]");
-            // `SHADERRIP_NO_BORROW=1` pins the DXBC route to its own blob: no GLSL
-            // sampler names, no other platform's parameter table.  That is the honest
-            // baseline for "what a Windows-only asset can tell us".
-            bool noBorrow = Environment.GetEnvironmentVariable("SHADERRIP_NO_BORROW") == "1";
-            for (int gi = 0; gi < (sh.Platforms?.Length ?? 0) && !noBorrow; gi++)
-            {
-                var ginfo = Plugins.PlatformCatalog.Get((int)sh.Platforms[gi]);
-                if (ginfo == null || ginfo.Format != "glsl") continue;
-                byte[] gdecoded;
-                try { gdecoded = BlobTool.DecodeBlob(sh, gi); }
-                catch { continue; }
-                if (gdecoded == null || gdecoded.Length == 0) continue;
-                foreach (var pr in ProgramSource.Extract(gdecoded))
-                {
-                    if (pr.Format != BlobFormat.Glsl || string.IsNullOrEmpty(pr.Text)) continue;
-                    // Stage split: a vertex program's texture table is not the
-                    // fragment program's, and both compile from the same source.
-                    // A blob is `#ifdef VERTEX` / `#ifdef FRAGMENT` over one text,
-                    // so the pair of stage markers is the honest splitter: a
-                    // fragment stage also mentions gl_Position (in its vertex
-                    // half's comments), which is what made "contains gl_Position"
-                    // call every blob a vertex program and starve the sampler
-                    // table.
-                    bool hasVertex = pr.Text.Contains("#ifdef VERTEX") || pr.Text.Contains("#ifdef VERTEX ");
-                    bool hasFragment = pr.Text.Contains("#ifdef FRAGMENT") || pr.Text.Contains("#ifdef FRAGMENT ");
-                    string vertexHalf = hasVertex
-                        ? SliceIfdef(pr.Text, "VERTEX")
-                        : pr.Text.Contains("gl_Position") && !hasFragment ? pr.Text : null;
-                    string fragmentHalf = hasFragment
-                        ? SliceIfdef(pr.Text, "FRAGMENT")
-                        : pr.Text.Contains("SV_Target") && !hasVertex ? pr.Text : null;
-
-                    var target = fragmentHalf != null && vertexHalf == null ? glslFs
-                               : vertexHalf != null ? glslVs : null;
-                    string table = target != null ? (fragmentHalf ?? vertexHalf) : null;
-                    if (table != null)
-                        foreach (Match m in Regex.Matches(table,
-                            @"(?:UNITY_LOCATION\((\d+)\)|layout\(location\s*=\s*(\d+)\))\s*uniform\s+sampler2D\s+([A-Za-z_]\w*)"))
-                        {
-                            int loc = int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
-                            if (!target.TryGetValue(loc, out var nm)) target[loc] = m.Groups[3].Value;
-                        }
-
-                    // A vertex program's `in` declarations carry the semantic names,
-                    // collected by CollectGlslAttributes below.
-                }
-            }
+            var glsl = CollectGlsl(sh, platform);
+            bool borrow = Environment.GetEnvironmentVariable("SHADERRIP_NO_BORROW") != "1";
+            var glslVs = borrow ? glsl.Names.VertexTextures : null;
+            var glslFs = borrow ? glsl.Names.FragmentTextures : null;
 
             // Every platform the game shipped, one at a time: d3d11 drives the
             // DXBC route, the GLES/GL platforms drive the GLSL route, everything
@@ -1505,9 +1453,9 @@ namespace ShaderRipper.Game
 
                 if (info.Format == "dxbc") ExportDxbc(sh, name, info, decoded, dir, dirName,
                     passOf, spOf, kwIndex, props, perPass, programs, origAsm, s, null, null, glslVs, glslFs);
-                else if (info.Format == "glsl") ExportGlsl(sh, name, info, decoded, dir, passOf, spOf, kwIndex, perPass, s, origAsm);
+                else if (info.Format == "glsl") ExportGlsl(sh, name, info, decoded, dir, passOf, spOf, kwIndex, perPass, s, origAsm, cache: glsl);
                 else if (info.Format == "d3d9") ExportD3d9(sh, name, info, decoded, dir, passOf, spOf, perPass, origAsm, s);
-                else ExportPlugin(sh, name, info, decoded, dir, passOf, spOf, kwIndex, props, perPass, origAsm, s, glslAttr: glslAttr);
+                else ExportPlugin(sh, name, info, decoded, dir, passOf, spOf, kwIndex, props, perPass, origAsm, s, glslAttr: glsl.Names);
             }
 
             // A shader whose passes all failed to translate still carries things
@@ -1611,11 +1559,7 @@ namespace ShaderRipper.Game
                 if (!string.IsNullOrEmpty(sh.ParsedForm.KeywordNames[ki]))
                     kwIndex[ki] = sh.ParsedForm.KeywordNames[ki];
 
-            // Same GLSL attribute scan the main export path runs: the plugin routes
-            // need the location-to-semantic table the GL build is the only record of.
-            var glslAttr = CollectGlslAttributes(sh);
-            if (Environment.GetEnvironmentVariable("SHADERRIP_ATTRDBG") == "1")
-                Console.Error.WriteLine($"[glslattr] in=[{string.Join(",", glslAttr.Inputs)}] interp=[{string.Join(",", glslAttr.Interpolators)}]");
+            var glsl = CollectGlsl(sh, null);
 
             var perPass = new Dictionary<Pass, PassBuild>();
             var (passOf, spOf) = PassMaps(sh);
@@ -1690,9 +1634,9 @@ namespace ShaderRipper.Game
                 if (info.Format == "dxbc") ExportDxbc(sh, name, info, decoded, null, null,
                     passOf, spOf, kwIndex, props, perPass, false, false, s, null, pre, null, null,
                     pre == null ? dxbc : null);
-                else if (info.Format == "glsl") ExportGlsl(sh, name, info, decoded, null, passOf, spOf, kwIndex, perPass, s, false);
+                else if (info.Format == "glsl") ExportGlsl(sh, name, info, decoded, null, passOf, spOf, kwIndex, perPass, s, false, cache: glsl);
                 else if (info.Format == "d3d9") ExportD3d9(sh, name, info, decoded, null, passOf, spOf, perPass, false, s);
-                else ExportPlugin(sh, name, info, decoded, null, passOf, spOf, kwIndex, props, perPass, false, s, null, glslAttr);
+                else ExportPlugin(sh, name, info, decoded, null, passOf, spOf, kwIndex, props, perPass, false, s, null, glsl.Names);
             }
 
             var (text, error) = WrapShader(sh, name, perPass, props);
@@ -1922,51 +1866,43 @@ namespace ShaderRipper.Game
             return best;
         }
 
-        /// <summary>
-        /// The GL-family build's vertex attribute names, in declaration order, plus
-        /// the vertex's interpolator outputs.
-        ///
-        /// The declarations carry no location and GL binds them by position, while
-        /// the Vulkan module records a location number and nothing else -- and both
-        /// builds compile from the one USC reflection table, so declaration order IS
-        /// location order.  <c>Inputs</c> lists the mesh streams (`in_POSITION0`,
-        /// `in_COLOR0`, ...); <c>Interpolators</c> lists what the vertex writes out
-        /// (`vs_COLOR0`, `vs_TEXCOORD0`, ...) -- the names the fragment's inputs
-        /// repeat, and the only record of which semantic each interpolator slot
-        /// carries.  Either list is empty when the asset shipped no GL-family slot.
-        /// </summary>
-        private sealed class GlslNames
+        // Keep only the projected metadata and the output, not the parse trees
+        // for every variant. This cache belongs to one shader and its properties.
+        private sealed class GlslCatalog
         {
-            public readonly List<string> Inputs = new();
-            public readonly List<string> Interpolators = new();
+            public readonly GlslSource.Interface Names = new();
+            public readonly Dictionary<string, GlslTranslator.Result> Results = new(StringComparer.Ordinal);
         }
 
-        private static GlslNames CollectGlslAttributes(Shader sh)
+        private static GlslCatalog CollectGlsl(Shader sh, int? requested)
         {
-            var result = new GlslNames();
-            for (int gi = 0; gi < (sh.Platforms?.Length ?? 0); gi++)
+            var catalog = new GlslCatalog();
+            var properties = sh.ParsedForm?.Props.Select(p => p.Name).ToList();
+            for (int i = 0; i < (sh.Platforms?.Length ?? 0); i++)
             {
-                var ginfo = Plugins.PlatformCatalog.Get((int)sh.Platforms[gi]);
-                if (ginfo == null || ginfo.Format != "glsl") continue;
-                byte[] gdecoded;
-                try { gdecoded = BlobTool.DecodeBlob(sh, gi); }
-                catch { continue; }
-                if (gdecoded == null || gdecoded.Length == 0) continue;
-                foreach (var pr in ProgramSource.Extract(gdecoded))
+                var info = Plugins.PlatformCatalog.Get((int)sh.Platforms[i]);
+                if (info?.Format != "glsl") continue;
+                byte[] decoded;
+                try
                 {
-                    if (pr.Format != BlobFormat.Glsl || string.IsNullOrEmpty(pr.Text)) continue;
-                    bool hasVertex = pr.Text.Contains("#ifdef VERTEX") || pr.Text.Contains("#ifdef VERTEX ");
-                    string vertexHalf = hasVertex
-                        ? SliceIfdef(pr.Text, "VERTEX")
-                        : pr.Text.Contains("gl_Position") && !pr.Text.Contains("#ifdef FRAGMENT") ? pr.Text : null;
-                    if (vertexHalf == null) continue;
-                    foreach (Match m in Regex.Matches(vertexHalf, @"in\s+\w+\s+(in_[A-Za-z_]\w*)"))
-                        if (!result.Inputs.Contains(m.Groups[1].Value)) result.Inputs.Add(m.Groups[1].Value);
-                    foreach (Match m in Regex.Matches(vertexHalf, @"out\s+\w+\s+(vs_[A-Za-z_]\w*)"))
-                        if (!result.Interpolators.Contains(m.Groups[1].Value)) result.Interpolators.Add(m.Groups[1].Value);
+                    var raw = i < sh.RawPayloads.Length ? sh.RawPayloads[i] : null;
+                    decoded = raw ?? BlobTool.DecodeBlob(sh, i);
+                }
+                catch { continue; }
+                if (decoded == null || decoded.Length == 0) continue;
+                foreach (var entry in ProgramSource.Extract(decoded))
+                {
+                    if (entry.Format != BlobFormat.Glsl || string.IsNullOrEmpty(entry.Text) ||
+                        catalog.Results.ContainsKey(entry.Text)) continue;
+                    var source = new GlslSource(entry.Text);
+                    catalog.Names.Include(source);
+                    if (requested == null || requested == info.Id)
+                        catalog.Results.Add(entry.Text, GlslTranslator.Translate(source, properties));
                 }
             }
-            return result;
+            if (Environment.GetEnvironmentVariable("SHADERRIP_ATTRDBG") == "1")
+                Console.Error.WriteLine($"[glslattr] in=[{string.Join(",", catalog.Names.Inputs)}] interp=[{string.Join(",", catalog.Names.Interpolators)}]");
+            return catalog;
         }
 
         private static void ExportDxbc(Shader sh, string name, PlatformInfo info, byte[] decoded,
@@ -2159,7 +2095,8 @@ namespace ShaderRipper.Game
         private static void ExportGlsl(Shader sh, string name, PlatformInfo info, byte[] decoded,
             string dir, Dictionary<int, List<Pass>> passOf, Dictionary<int, SubProgram> spOf,
             Dictionary<int, string> kwIndex, Dictionary<Pass, PassBuild> perPass, Stats s,
-            bool origSrc = false, List<(int blobIndex, string stage, string hlsl)> collected = null)
+            bool origSrc = false, List<(int blobIndex, string stage, string hlsl)> collected = null,
+            GlslCatalog cache = null)
         {
             int platformIndex = Array.IndexOf(sh.Platforms, (uint)info.Id);
             if (sh.ParsedForm?.SubShaders.SelectMany(ss => ss.Passes).SelectMany(p => p.SubPrograms)
@@ -2178,8 +2115,8 @@ namespace ShaderRipper.Game
                 if (pr.Format != BlobFormat.Glsl || string.IsNullOrEmpty(pr.Text)) { s.Skipped++; continue; }
                 int bi = pr.BlobIndex;
 
-                var r = GlslTranslator.Translate(pr.Text,
-                    sh.ParsedForm?.Props.Select(p => p.Name).ToList());
+                var r = cache != null && cache.Results.TryGetValue(pr.Text, out var saved)
+                    ? saved : GlslTranslator.Translate(pr.Text, sh.ParsedForm?.Props.Select(p => p.Name).ToList());
                 s.Programs++;
                 if (string.IsNullOrWhiteSpace(r.Hlsl)) { s.Skipped++; continue; }
                 s.Translated++;
@@ -2300,38 +2237,12 @@ namespace ShaderRipper.Game
         /// and nothing else, and the parameter slots carry buffer members rather than
         /// vertex streams.
         /// </summary>
-        /// <summary>
-        /// The body of one stage of a two-stage GLSL blob, as the text between its
-        /// <c>#ifdef STAGE</c> and the matching <c>#endif</c>.  HLSLcc wraps both
-        /// stages in one text this way, so a per-stage declaration lives only inside
-        /// its own half.  Null when the stage is absent.
-        /// </summary>
-        private static string SliceIfdef(string text, string stage)
-        {
-            Match m = Regex.Match(text, @"^[ \t]*#ifdef\s+" + stage + @"\s*$", RegexOptions.Multiline);
-            if (!m.Success) return null;
-            int from = m.Index + m.Length;
-            int depth = 1;
-            int i = from;
-            while (i < text.Length)
-            {
-                int lineEnd = text.IndexOf('\n', i);
-                if (lineEnd < 0) lineEnd = text.Length;
-                string line = text.Substring(i, lineEnd - i).Trim();
-                if (line.StartsWith("#if", StringComparison.Ordinal)) depth++;
-                else if (line.StartsWith("#endif", StringComparison.Ordinal) && --depth == 0)
-                    return text.Substring(from, i - from);
-                i = lineEnd + 1;
-            }
-            return null;
-        }
-
         private static void ExportPlugin(Shader sh, string name, PlatformInfo info, byte[] decoded,
             string dir, Dictionary<int, List<Pass>> passOf, Dictionary<int, SubProgram> spOf,
             Dictionary<int, string> kwIndex, List<Property> props,
             Dictionary<Pass, PassBuild> perPass, bool origAsm, Stats s,
             List<(int blobIndex, string stage, string hlsl)> collected = null,
-            GlslNames glslAttr = null)
+            GlslSource.Interface glslAttr = null)
         {
             var registry = Plugins.PluginContext.Registry;
             var entry = registry?.PlatformFor(info.Id);
@@ -2892,7 +2803,7 @@ namespace ShaderRipper.Game
             // Only a single unambiguous keyword can explain a conditional upgrade.
             var keys = groups[1].First().PassKeywords.Where(k =>
                 groups[1].All(p => p.PassKeywords.Contains(k)) && groups[0].All(p => !p.PassKeywords.Contains(k))
-                && Regex.IsMatch(k, @"^[A-Za-z_]\w*$")).ToArray();
+                && GlslSource.IsIdentifier(k)).ToArray();
             return keys.Length == 1 ? new[] { first, "target " + Model(groups[1].Key) + " " + keys[0] } : null;
         }
 
