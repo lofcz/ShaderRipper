@@ -46,6 +46,7 @@ namespace ShaderRipper
     public sealed class ShaderProperty
     {
         public string Name = "";
+        public List<string> Attributes = new();
         public string Description = "";
 
         /// <summary>Unity's <c>ShaderPropertyFlags</c> bit set.</summary>
@@ -399,6 +400,7 @@ namespace ShaderRipper
                 {
                     Name = p.Name,
                     Description = p.Description,
+                    Attributes = p.Attributes ?? new List<string>(),
                     Flags = p.Flags,
                     Type = p.Type,
                     DefValue = p.DefaultValue ?? new float[4],

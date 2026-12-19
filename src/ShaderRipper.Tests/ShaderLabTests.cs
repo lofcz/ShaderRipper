@@ -223,18 +223,33 @@ Shader "Test/Broken"
     }
 
     [Test]
+    public void WrapKeepsDrawerArgumentsEmptyTextureAndRoundTripValues()
+    {
+        var amount = Prop("_Weight", type: 2, value: new[] { 0.12345678f });
+        amount.Attributes.Add("Toggle(BLEND_ON)");
+        var texture = Prop("_Lookup", type: 4, dim: 2);
+        var text = ShaderLab.Wrap("Test/Defaults", "", new List<ShaderLab.SubShaderText>(), [amount, texture]);
+
+        Assert.That(text, Does.Contain("[Toggle(BLEND_ON)] _Weight (\"_Weight\", Float) = 0.12345678"));
+        Assert.That(text, Does.Contain("_Lookup (\"_Lookup\", 2D) = \"\" {}"));
+        Assert.That(ShaderLab.Check(text), Is.Empty);
+    }
+
+    [Test]
     public void WrapKeepsSerializedRangeBoundsAndDefault()
     {
         var props = new List<Property>
         {
             Prop("_Amount", type: 3, value: new[] { 1f, 0.01f, 10f, 0f }),
             Prop("_Fallback", type: 3, value: new[] { 2f, 0f, 0f, 0f }),
+            Prop("_Reversed", type: 3, value: new[] { 0.5f, 1f, 0f, 0f }),
         };
 
         var text = ShaderLab.Wrap("Test/Ranges", "", new List<ShaderLab.SubShaderText>(), props);
 
         Assert.That(text, Does.Contain("Range(0.01, 10)) = 1"));
         Assert.That(text, Does.Contain("Range(0, 2)) = 2"));
+        Assert.That(text, Does.Contain("Range(1, 0)) = 0.5"));
         Assert.That(ShaderLab.Check(text), Is.Empty);
     }
 

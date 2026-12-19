@@ -236,7 +236,7 @@ namespace ShaderRipper.Emit
                 // four-component tuple, a texture a name and an empty body.  Writing
                 // a tuple for a Float is not valid ShaderLab.
                 string value = isTexture
-                    ? "\"" + (string.IsNullOrEmpty(p.DefTextureName) ? "white" : p.DefTextureName) + "\" {}"
+                    ? "\"" + p.DefTextureName + "\" {}"
                     : p.Type switch
                     {
                         2 or 3 => N(p.DefValue[0]),
@@ -257,7 +257,8 @@ namespace ShaderRipper.Emit
             if (p.DefValue.Length >= 3)
             {
                 float min = p.DefValue[1], max = p.DefValue[2];
-                if (float.IsFinite(min) && float.IsFinite(max) && min < max)
+                // A reversed slider deliberately goes from high to low.
+                if (float.IsFinite(min) && float.IsFinite(max) && min != max)
                     return $"Range({min.ToString("R", CultureInfo.InvariantCulture)}, {max.ToString("R", CultureInfo.InvariantCulture)})";
             }
             float v = p.DefValue[0];
@@ -273,13 +274,12 @@ namespace ShaderRipper.Emit
         ///
         /// <c>PerRendererData</c> matters beyond panel decoration: it is what tells the
         /// renderer to fill the value from a MaterialPropertyBlock.
-        /// <c>[Toggle]</c> is deliberately absent -- it names a keyword rather than a
-        /// flag bit, and a build strips the link.
+        /// Inspector drawers such as <c>Toggle</c> and <c>Enum</c> are
+        /// serialized separately from the flags.
         /// </summary>
         private static string PropertyAttributes(Data.Property p)
         {
             int f = p.Flags;
-            if (f == 0) return "";
             var sb = new StringBuilder();
             if ((f & 0x01) != 0) sb.Append("[HideInInspector] ");
             if ((f & 0x02) != 0) sb.Append("[PerRendererData] ");
@@ -289,6 +289,9 @@ namespace ShaderRipper.Emit
             if ((f & 0x20) != 0) sb.Append("[Gamma] ");
             if ((f & 0x80) != 0) sb.Append("[MainTexture] ");
             if ((f & 0x100) != 0) sb.Append("[MainColor] ");
+            foreach (string attribute in p.Attributes)
+                if (!string.IsNullOrWhiteSpace(attribute) && attribute.IndexOfAny(['[', ']', '\r', '\n']) < 0)
+                    sb.Append('[').Append(attribute).Append("] ");
             return sb.ToString();
         }
 
@@ -2104,7 +2107,7 @@ namespace ShaderRipper.Emit
             return line.Substring(0, space + 1) + entry + line.Substring(open);
         }
 
-        private static string N(float f) => f.ToString("0.####", CultureInfo.InvariantCulture);
+        private static string N(float f) => f.ToString("R", CultureInfo.InvariantCulture);
 
         /// <summary>Re-parse the wrapper; empty when it is well-formed.</summary>
         public static List<string> Check(string shaderLab)

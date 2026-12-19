@@ -565,6 +565,9 @@ namespace ShaderRipper.Data
                 Flags = Int(p, "m_Flags"),
                 Type = Int(p, "m_Type"),
             };
+            if (p.TryGetValue("m_Attributes", out var attributes))
+                foreach (var attribute in AsList(attributes))
+                    if (attribute is string text) o.Attributes.Add(text);
             for (int i = 0; i < 4; i++)
                 o.DefValue[i] = FVal(p, "m_DefValue[" + i + "]");
             var dt = p.TryGetValue("m_DefTexture", out var d) ? d as Dictionary<string, object> : null;

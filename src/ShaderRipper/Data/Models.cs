@@ -113,6 +113,7 @@ namespace ShaderRipper.Data
     internal sealed class Property
     {
         public string Name = "";
+        public List<string> Attributes = new();
         public string Description = "";
         public int Flags;
         public int Type;

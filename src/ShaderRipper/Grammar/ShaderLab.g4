@@ -83,7 +83,7 @@ propertyDecl
     ;
 
 propertyAttribute
-    : LBRACK IDENT RBRACK
+    : LBRACK IDENT (LPAREN (IDENT+ | NUMBER | STRING) (COMMA (IDENT+ | NUMBER | STRING))* RPAREN)? RBRACK
     ;
 
 propertyName
@@ -287,7 +287,7 @@ STRING : '"' ( '\\' . | ~["\\\r\n] )* '"' ;
 TEXTYPE : [0-9] 'D' ('Array')? ;
 
 // A ShaderLab number is a plain decimal, possibly negative or fractional.
-NUMBER : '-'? [0-9]+ ('.' [0-9]*)? ;
+NUMBER : '-'? [0-9]+ ('.' [0-9]*)? ([eE] [+-]? [0-9]+)? ;
 
 IDENT : [A-Za-z_] [A-Za-z0-9_]* ;
 
