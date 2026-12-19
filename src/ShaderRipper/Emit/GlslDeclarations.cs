@@ -16,7 +16,7 @@ internal sealed partial class GlslTranslator
     }
 
     private sealed record Variable(string Type, string Name, Dimension[] Shape, G.InitializerContext Value = null,
-                                   int? AttributeLocation = null)
+                                   int? AttributeLocation = null, string Symbol = null)
     {
         public string Dimensions => string.Concat(Shape.Select(bound => $"[{bound.Value}]"));
         public string Declarator => Name + Dimensions;
@@ -69,7 +69,7 @@ internal sealed partial class GlslTranslator
             if (shape.Length != 0) _arrays.Add(name);
             else if (mapped == "float4x4") _matrixColumns.Add(name);
         }
-        return new Variable(mapped, name, shape, value);
+        return new Variable(mapped, name, shape, value, Symbol: raw);
     }
 
     private Variable[] Members(G.StructBodyContext body, bool global) =>

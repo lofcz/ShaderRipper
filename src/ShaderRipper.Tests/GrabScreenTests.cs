@@ -34,12 +34,14 @@ public class GrabScreenTests
     }
 
     private static string Translate(string pixel, string before = "", string between = "", string after = "",
-                                    string capture = "_Scene", int location = 1, string scale = "vec2(0.5, .5)")
+                                    string capture = "_Scene", int location = 1, string scale = "vec2(0.5, .5)",
+                                    string vertexGlobals = "", string pixelGlobals = "", string[] properties = null)
     {
         var source = new GlslSource($$"""
             #ifdef VERTEX
             in vec4 in_POSITION0;
             layout(location=1) out vec4 toCamera;
+            {{vertexGlobals}}
             vec4 p;
             void main()
             {
@@ -57,6 +59,7 @@ public class GrabScreenTests
             #ifdef FRAGMENT
             layout(location={{location}}) in vec4 screen;
             uniform sampler2D _Scene, _Other;
+            {{pixelGlobals}}
             out vec4 SV_Target0;
             vec4 taps;
             void main()
@@ -66,7 +69,7 @@ public class GrabScreenTests
             }
             #endif
             """);
-        var result = GlslTranslator.Translate(source, [], new HashSet<string> { capture });
+        var result = GlslTranslator.Translate(source, properties, new HashSet<string> { capture });
         Assert.That(result.ParseErrors, Is.Zero);
         Assert.That(result.Hlsl, Is.Not.Empty);
         return result.Hlsl;
@@ -88,6 +91,7 @@ public class GrabScreenTests
             .And.Contain("toCamera.xy = " + Call).And.Contain("toCamera.zw = p.zw;"));
         Assert.That(Translate(Center), Does.Contain(Call));
         Assert.That(Translate("SV_Target0 = texture(_Scene, screen.xy / screen.w);", scale: "0.5"), Does.Contain(Call));
+        Assert.That(Translate("vec2 coords=screen.xy/screen.ww; SV_Target0=texture(_Scene,coords);"), Does.Contain(Call));
     }
 
     [TestCase("p.x = 2.;", "", "")]
@@ -97,6 +101,8 @@ public class GrabScreenTests
     [TestCase("", "", "toCamera.a = 2.;")]
     [TestCase("", "", "if (p.w < 0.) toCamera.y = -toCamera.y;")]
     [TestCase("", "", "gl_Position.w = 1.;")]
+    [TestCase("", "", "p.x = toCamera.y;")]
+    [TestCase("", "", "p.x = toCamera[1];")]
     public void ChangedPositionDoesNotRecover(string before, string between, string after) =>
         Assert.That(Translate(Center, before, between, after), Does.Not.Contain(Call));
 
@@ -106,6 +112,7 @@ public class GrabScreenTests
     [TestCase("SV_Target0 = texture(_Scene, screen.xy / screen.zz);")]
     [TestCase("taps.xy = screen.xy / screen.ww; taps.y = 1.; SV_Target0 = texture(_Scene, taps.xy);")]
     [TestCase("vec4 screen = taps; " + Center)]
+    [TestCase("taps.xy = screen.xy / screen.ww; vec4 taps; SV_Target0 = texture(_Scene, taps.xy);")]
     [TestCase(Center + " SV_Target0.w = screen.y;")]
     [TestCase(Center + " SV_Target0 = texture(_Other, taps.xy);")]
     [TestCase("/* texture(_Scene, screen.xy / screen.ww) */ SV_Target0 = screen;")]
@@ -118,5 +125,10 @@ public class GrabScreenTests
         Assert.That(Translate(Center, capture: "_GrabTexture"), Does.Not.Contain(Call));
         Assert.That(Translate(Center, location: 2), Does.Not.Contain(Call));
         Assert.That(Translate(Center, scale: "vec2(0.5,0.499)"), Does.Not.Contain(Call));
+        Assert.That(Translate(Center, properties: ["_Scene"]), Does.Not.Contain(Call));
+        Assert.That(Translate(Center, location: 2, vertexGlobals: "layout(location=2) out vec4 view;"),
+            Does.Not.Contain(Call));
+        Assert.That(Translate(Center + " saved.y = screen.y;",
+            pixelGlobals: "layout(std430) buffer Results { vec4 saved; };"), Does.Not.Contain(Call));
     }
 }

@@ -9,16 +9,16 @@ internal sealed partial class GlslTranslator
     {
         if (_signature == null || Flow is not [var pixel] || vertex.Flow is not [var position]) return;
         var textures = _uniforms.Where(t => t.Type == "sampler2D" && t.Shape.Length == 0 &&
-            captures.Contains(t.Name)).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+            t.Symbol == t.Name && captures.Contains(t.Name) && !_props.Contains(t.Name))
+            .Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         if (textures.Count == 0 || _helpers.Any(f => f.IDENT().GetText() is "texture" or "texture2D")) return;
-        for (int i = 0; i < _signature.Count; i++)
+        var scratch = _locals.Where(t => t.Shape.Length == 0 && t.Type is "float" or "float2" or "float3" or "float4")
+            .Select(t => t.Symbol).ToHashSet(StringComparer.Ordinal);
+        foreach (int i in _linkedSlots)
         {
             var input = _signature[i];
-            if (input.Field is not { Type: "float4", Shape.Length: 0 } ||
-                !_varyings.Any(v => v.Symbol == input.Symbol)) continue;
-            vertex._coordinates.AnalyzeGrab(position, vertex._varyings[i].Symbol, pixel, input.Symbol,
-                textures, _outs.Select(t => t.Field.Name).ToHashSet(StringComparer.Ordinal),
-                name => Identifier(name) ?? name);
+            if (input.Field is not { Type: "float4", Shape.Length: 0 }) continue;
+            vertex._coordinates.AnalyzeGrab(position, vertex._varyings[i].Symbol, pixel, input.Symbol, textures, scratch);
         }
     }
 }
@@ -28,7 +28,7 @@ internal sealed partial class GlslCoordinates
     // Unity's GL origin is at the bottom. Re-emitting its expanded projection
     // directly in HLSL inverts the image on APIs with a top-left origin.
     public void AnalyzeGrab(Block vertex, string output, Block pixel, string input, IReadOnlySet<string> textures,
-                            IReadOnlySet<string> targets, Func<string, string> identifier)
+                            IReadOnlySet<string> scratch)
     {
         var writes = vertex.Statements;
         var position = new Ref("gl_Position");
@@ -49,11 +49,25 @@ internal sealed partial class GlslCoordinates
         if (half < 0 || writes[half].Value is not Binary { Op: G.STAR } scale ||
             !(Scale(scale.Left, scale.Right) || Scale(scale.Right, scale.Left)) ||
             GlslBindings.IsLocal(writes[half].Node, output) ||
-            !vertex.Unchanged(writes[sum].Target, sum, half) ||
-            vertex.MayWrite(new Ref(output, "xy"), half + 1, writes.Length)) return;
+            !vertex.Unchanged(writes[sum].Target, sum, half) || !vertex.Unchanged(position, clip, half) ||
+            GlslBindings.IsLocal(writes[half].Node, "o0") ||
+            GlslBindings.IsLocal(writes[half].Node, "ComputeGrabScreenPos")) return;
 
-        if (SamplesCapture(pixel, input, textures, targets, identifier))
+        // A later consumer of the output might be computing an unrelated UV.
+        // Account for reads through indexing and additional swizzles as well.
+        for (int i = half + 1; i < writes.Length; ++i)
+            if (UsesOutput(vertex.Context.statement(i))) return;
+
+        if (SamplesCapture(pixel, input, textures, scratch))
             Replace(writes[half], scale, Operation.GrabScreen, position);
+
+        bool UsesOutput(Antlr4.Runtime.ParserRuleContext node)
+        {
+            if (node is G.IdentifierContext id && id.IDENT().GetText() == output) return true;
+            for (int i = 0; i < node.ChildCount; ++i)
+                if (node.GetChild(i) is Antlr4.Runtime.ParserRuleContext child && UsesOutput(child)) return true;
+            return false;
+        }
 
         static bool Pair(Binary add, string name, string a, string b) =>
             add.Left.Reference == new Ref(name, a) && add.Right.Reference == new Ref(name, b);
@@ -71,15 +85,15 @@ internal sealed partial class GlslCoordinates
     // Follow screen axes through vector copies, packed taps and texel offsets.
     // The Y lane may only escape via an actual sample of the captured image.
     private static bool SamplesCapture(Block pixel, string input, IReadOnlySet<string> textures,
-                                       IReadOnlySet<string> targets, Func<string, string> identifier)
+                                       IReadOnlySet<string> scratch)
     {
-        var values = new Dictionary<(string, char), Lane>
+        var values = new Dictionary<(string, GlslBindings.Binding, char), Lane>
         {
-            [(input, 'x')] = Lane.X, [(input, 'y')] = Lane.Y, [(input, 'w')] = Lane.W
+            [(input, null, 'x')] = Lane.X, [(input, null, 'y')] = Lane.Y, [(input, null, 'w')] = Lane.W
         };
         bool sampled = false;
-        foreach (var binding in GlslBindings.Locals(pixel.Context))
-            if (binding.Name == input || textures.Contains(binding.Name)) return false;
+        var locals = GlslBindings.Locals(pixel.Context).ToDictionary(b => b.Name, StringComparer.Ordinal);
+        if (locals.ContainsKey(input) || locals.Keys.Any(textures.Contains)) return false;
         for (int i = 0; i < pixel.Statements.Length; i++)
         {
             var write = pixel.Statements[i];
@@ -93,19 +107,22 @@ internal sealed partial class GlslCoordinates
                 return false;
             }
             if (write.Target.Name == input || textures.Contains(write.Target.Name)) return false;
+            var binding = locals.TryGetValue(write.Target.Name, out var local) && local.StatementIndex == i
+                ? local : GlslBindings.Lookup(write.Node, write.Target.Name);
+            bool temporary = binding == null ? scratch.Contains(write.Target.Name) :
+                !binding.IsArray && binding.Type.typeSpecifier().Start.Text is "float" or "vec2" or "vec3" or "vec4";
             string mask = write.Target.Lanes.Length == 0 ? "xyzw" : write.Target.Lanes;
             if (mask.Length > 4) return false;
             var result = new Lane[mask.Length];
             for (int lane = 0; lane < mask.Length; lane++)
             {
                 Lane value = ReadLane(write.Value, lane);
-                if (value == Lane.Invalid || (value is Lane.Y or Lane.ProjectedY &&
-                    (targets.Contains(identifier(write.Target.Name)) || write.Target.Name.StartsWith("gl_", StringComparison.Ordinal))))
+                if (value == Lane.Invalid || (value is Lane.Y or Lane.ProjectedY && !temporary))
                     return false;
                 result[lane] = value;
             }
             for (int lane = 0; lane < mask.Length; lane++)
-                values[(write.Target.Name, Ref.Component(mask[lane]))] = result[lane];
+                values[(write.Target.Name, binding, Ref.Component(mask[lane]))] = result[lane];
         }
         return sampled;
 
@@ -116,7 +133,8 @@ internal sealed partial class GlslCoordinates
                 string mask = reference.Lanes;
                 char key = mask.Length == 0 ? "xyzw"[lane] : mask.Length == 1 ? mask[0] :
                     lane < mask.Length ? mask[lane] : '\0';
-                return values.GetValueOrDefault((reference.Name, Ref.Component(key)));
+                var binding = GlslBindings.Lookup(expression.Node, reference.Name);
+                return values.GetValueOrDefault((reference.Name, binding, Ref.Component(key)));
             }
             if (expression is Literal) return Lane.None;
             if (expression is Unary unary && ReadLane(unary.Operand, lane) == Lane.None) return Lane.None;
