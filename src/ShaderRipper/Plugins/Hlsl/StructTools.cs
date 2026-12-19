@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
-using System.Text.RegularExpressions;
+using System.Linq;
+using ShaderRipper.Emit;
 
 namespace ShaderRipper.Plugins.Hlsl
 {
@@ -49,14 +49,9 @@ namespace ShaderRipper.Plugins.Hlsl
         public static string ReadStruct(string hlsl, string name)
         {
             if (string.IsNullOrEmpty(hlsl) || string.IsNullOrEmpty(name)) return null;
-            Match head = Regex.Match(hlsl, @"\bstruct\s+" + Regex.Escape(name) + @"\b");
-            if (!head.Success) return null;
-            int open = hlsl.IndexOf('{', head.Index);
-            int close = hlsl.IndexOf('}', open);
-            if (open < 0 || close < 0) return null;
-            int semi = hlsl.IndexOf(';', close);
-            if (semi < 0) return null;
-            return hlsl.Substring(head.Index, semi - head.Index + 1);
+            var doc = HlslTree.Parse(hlsl);
+            var decl = HlslSyntax.Structure(doc, name);
+            return decl == null ? null : doc.Text(decl);
         }
 
         /// <summary>
@@ -66,11 +61,12 @@ namespace ShaderRipper.Plugins.Hlsl
         /// </summary>
         public static string ReplaceStruct(string hlsl, string name, string replacement)
         {
-            string old = ReadStruct(hlsl, name);
-            if (old == null) return hlsl;
-            int at = hlsl.IndexOf(old, StringComparison.Ordinal);
-            if (at < 0) return hlsl;
-            return hlsl.Remove(at, old.Length).Insert(at, replacement ?? "");
+            var doc = HlslTree.Parse(hlsl);
+            var decl = HlslSyntax.Structure(doc, name);
+            if (decl == null) return hlsl;
+            var edits = new HlslEdits(hlsl);
+            edits.Replace(decl, replacement ?? "");
+            return edits.Apply();
         }
 
         /// <summary>
@@ -82,14 +78,16 @@ namespace ShaderRipper.Plugins.Hlsl
         {
             var result = new List<StructMember>();
             if (string.IsNullOrEmpty(structText)) return result;
-            foreach (Match m in Regex.Matches(structText,
-                @"^\s*(\w[\w<>, ]*?)\s+(\w+)\s*:\s*(\w+)\s*;", RegexOptions.Multiline))
-                result.Add(new StructMember
-                {
-                    Type = m.Groups[1].Value.Trim(),
-                    Name = m.Groups[2].Value,
-                    Semantic = m.Groups[3].Value,
-                });
+            var doc = HlslTree.Parse(structText);
+            if (doc.Errors != 0) return result;
+            foreach (var member in doc.Nodes<HlslParser.StructMemberContext>())
+                if (member.semantic() != null && member.variableDeclarator().LBRACK().Length == 0)
+                    result.Add(new StructMember
+                    {
+                        Type = doc.Text(member.fullySpecifiedType()),
+                        Name = member.variableDeclarator().IDENT().GetText(),
+                        Semantic = member.semantic().GetText()
+                    });
             return result;
         }
 
@@ -119,29 +117,19 @@ namespace ShaderRipper.Plugins.Hlsl
         public static string PatchSemantics(string hlsl, string structName, IReadOnlyList<string> names)
         {
             if (string.IsNullOrEmpty(hlsl) || names == null || names.Count == 0) return hlsl;
-            string decl = ReadStruct(hlsl, structName);
-            if (decl == null) return hlsl;
-
-            var lines = decl.Split('\n');
-            int location = -1;
-            for (int i = 0; i < lines.Length; i++)
+            var doc = HlslTree.Parse(hlsl);
+            var decl = HlslSyntax.Structure(doc, structName);
+            if (decl == null || decl.structBody().ppLine().Length > 0) return hlsl;
+            var edits = new HlslEdits(hlsl);
+            int location = 0;
+            foreach (var member in decl.structBody().structMember())
             {
-                Match m = Regex.Match(lines[i].Trim(),
-                    @"^(\w[\w<>, ]*?)\s+(\w+)\s*:\s*(\w+)\s*;$");
-                if (!m.Success) continue;
-                if (IsSystemSemantic(m.Groups[3].Value)) continue;
-
-                location++;
-                if (location >= names.Count) continue;
-                string semantic = SemanticOf(names[location]);
-                if (semantic == null || semantic == m.Groups[3].Value) continue;
-
-                string indent = lines[i].Substring(0, lines[i].Length - lines[i].TrimStart().Length);
-                lines[i] = $"{indent}{m.Groups[1].Value} {m.Groups[2].Value} : {semantic};";
+                if (member.semantic() is not { } current || IsSystemSemantic(current.GetText())) continue;
+                if (location >= names.Count) break;
+                string semantic = SemanticOf(names[location++]);
+                if (semantic != null) edits.Replace(current, semantic);
             }
-
-            string patched = string.Join("\n", lines);
-            return ReplaceStruct(hlsl, structName, patched);
+            return edits.Apply();
         }
 
         /// <summary>
@@ -152,10 +140,13 @@ namespace ShaderRipper.Plugins.Hlsl
         /// </summary>
         public static string SemanticOf(string sourceName)
         {
-            Match m = Regex.Match(sourceName ?? "", @"^(?:in|vs|out|ps)_([A-Za-z]+?)(\d*)$");
-            if (!m.Success) return null;
-            string stem = m.Groups[1].Value.ToUpperInvariant();
-            string idx = m.Groups[2].Value.Length > 0 ? m.Groups[2].Value : "0";
+            if (sourceName == null) return null;
+            int separator = sourceName.IndexOf('_');
+            if (separator <= 0 || sourceName[..separator] is not ("in" or "vs" or "out" or "ps")) return null;
+            int end = sourceName.Length;
+            while (end > separator + 1 && char.IsAsciiDigit(sourceName[end - 1])) end--;
+            string stem = sourceName[(separator + 1)..end].ToUpperInvariant();
+            string idx = end < sourceName.Length ? sourceName[end..] : "0";
             return stem switch
             {
                 "POSITION" => "POSITION",
@@ -163,7 +154,6 @@ namespace ShaderRipper.Plugins.Hlsl
                 "NORMAL" => "NORMAL",
                 "TANGENT" => "TANGENT",
                 "TEXCOORD" => "TEXCOORD" + idx,
-                "TEXCOORD0" => "TEXCOORD" + idx,
                 _ => null,
             };
         }
@@ -216,80 +206,48 @@ namespace ShaderRipper.Plugins.Hlsl
         /// <param name="parameter">Parameter name both entries use.</param>
         public static InterfaceMerge MergeInterface(string vertex, string fragment,
             string vertexOutput, string pixelInput, string mergedName = "v2f",
-            string parameter = "stage_input")
+            string parameter = "stage_input") =>
+            Merge(vertex, fragment, vertexOutput, pixelInput, mergedName, null, null);
+
+        // A combined program shares the vertex declaration and may need a distinct pixel output type.
+        internal static InterfaceMerge Merge(string vertex, string fragment, string vertexOutput,
+            string pixelInput, string mergedName, string pixelOutput, string outputName)
         {
-            if (string.IsNullOrEmpty(vertex) || string.IsNullOrEmpty(fragment)) return InterfaceMerge.Unchanged;
-            string vsOut = ReadStruct(vertex, vertexOutput);
-            string psIn = ReadStruct(fragment, pixelInput);
-            if (vsOut == null || psIn == null) return InterfaceMerge.Unchanged;
+            var vs = HlslTree.Parse(vertex);
+            var ps = HlslTree.Parse(fragment);
+            var vsOut = HlslSyntax.Structure(vs, vertexOutput);
+            var psIn = HlslSyntax.Structure(ps, pixelInput);
+            var output = pixelOutput == null ? null : HlslSyntax.Structure(ps, pixelOutput);
+            if (vsOut == null || psIn == null || (pixelOutput != null && output == null) ||
+                vs.Nodes<HlslParser.StructDeclContext>().Any(s => s.IDENT().GetText() == mergedName) ||
+                ps.Nodes<HlslParser.StructDeclContext>().Any(s => s.IDENT().GetText() == mergedName ||
+                    s.IDENT().GetText() == outputName)) return InterfaceMerge.Unchanged;
 
-            var vsMembers = new List<StructMember>();
-            foreach (StructMember m in Members(vsOut))
-            {
-                if (m.Semantic == "SV_Position") continue;
-                vsMembers.Add(m);
-            }
-            var psMembers = new List<StructMember>();
-            foreach (StructMember m in Members(psIn))
-            {
-                if (m.Semantic == "SV_Position") continue;
-                psMembers.Add(m);
-            }
-            // A program with no interpolators at all is legal -- a solid-colour or
-            // clear pass writes only the clip-space position and reads nothing
-            // interpolated -- and it still has to merge: the pixel input declaring
-            // SV_Position on its own struct does not link against the vertex output any
-            // more than a richer pair would.
-            var bySemantic = new Dictionary<string, StructMember>(StringComparer.Ordinal);
-            foreach (StructMember m in vsMembers)
-                if (!bySemantic.ContainsKey(m.Semantic)) bySemantic[m.Semantic] = m;
+            // Conditional layouts, arrays and ambiguous semantics need preprocessor or type information.
+            foreach (var decl in new[] { vsOut, psIn })
+                if (decl.structBody().ppLine().Length != 0 || decl.structBody().structMember().Any(
+                    m => m.semantic() == null || m.variableDeclarator().LBRACK().Length > 0))
+                    return InterfaceMerge.Unchanged;
 
-            foreach (StructMember m in psMembers)
-                if (!bySemantic.ContainsKey(m.Semantic)) return InterfaceMerge.Unchanged;
-
-            // The fragment's member spelling differs from the vertex's -- each module
-            // names its own copies -- so every one of its accesses is redirected to the
-            // vertex's name for the same semantic.
+            var bySemantic = new Dictionary<string, HlslParser.StructMemberContext>(StringComparer.OrdinalIgnoreCase);
+            foreach (var m in vsOut.structBody().structMember())
+                if (!bySemantic.TryAdd(m.semantic().GetText(), m)) return InterfaceMerge.Unchanged;
             var rename = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (StructMember m in psMembers)
+            foreach (var m in psIn.structBody().structMember())
             {
-                string target = bySemantic[m.Semantic].Name;
-                if (m.Name != target) rename[m.Name] = target;
+                if (!bySemantic.TryGetValue(m.semantic().GetText(), out var target) ||
+                    target.fullySpecifiedType().typeSpecifier().GetText() != m.fullySpecifiedType().typeSpecifier().GetText() ||
+                    !rename.TryAdd(m.variableDeclarator().IDENT().GetText(), target.variableDeclarator().IDENT().GetText()))
+                    return InterfaceMerge.Unchanged;
             }
 
-            var sb = new StringBuilder();
-            sb.Append("struct ").Append(mergedName).Append("\n{\n");
-            sb.Append("    float4 gl_Position : SV_Position;\n");
-            foreach (StructMember m in vsMembers)
-                sb.Append("    ").Append(m.Type).Append(' ').Append(m.Name)
-                  .Append(" : ").Append(m.Semantic).Append(";\n");
-            sb.Append("};");
-            string merged = sb.ToString();
-
-            // The vertex side keeps its mesh-stream input and gains the merged
-            // declaration in place of the output struct it was returning.
-            string vsText = ReplaceStruct(vertex, vertexOutput, merged);
-            vsText = Regex.Replace(vsText,
-                Regex.Escape(vertexOutput) + @"(\s+\w+\s*\()", mergedName + "$1");
-            vsText = Regex.Replace(vsText, @"\b" + Regex.Escape(vertexOutput) + @"\b", mergedName);
-
-            // The merged declaration goes where the pixel input used to be, so it comes
-            // before the fragment that takes it.  Substituting in place is what keeps
-            // the ordering right; inserting before the first `{` would put it inside
-            // whichever struct happens to come first.
-            string psText = ReplaceStruct(fragment, pixelInput, merged);
-
-            // The fragment's entry takes the merged struct.  Only the parameter's type
-            // changes -- it keeps the name the body already uses -- so the match is
-            // "the type, then the parameter name inside the parentheses".
-            psText = System.Text.RegularExpressions.Regex.Replace(psText,
-                @"\b" + Regex.Escape(pixelInput) + @"(\s+\w+\s*\))",
-                mergedName + "$1");
-
-            foreach (var kv in rename)
-                psText = Regex.Replace(psText,
-                    @"\b" + Regex.Escape(parameter) + @"\." + Regex.Escape(kv.Key) + @"\b",
-                    parameter + "." + kv.Value);
+            // Reuse the vertex layout including qualifiers, comments and ordering.
+            var head = vsOut.IDENT().Symbol;
+            string merged = vertex[vsOut.Start.StartIndex..head.StartIndex] + mergedName +
+                vertex[(head.StopIndex + 1)..(vsOut.Stop.StopIndex + 1)];
+            string vsText = HlslSyntax.RewriteInterface(vs, vsOut, mergedName, merged);
+            string psText = HlslSyntax.RewriteInterface(ps, psIn, mergedName,
+                output == null ? merged : "", rename, output, outputName);
 
             return new InterfaceMerge
             {

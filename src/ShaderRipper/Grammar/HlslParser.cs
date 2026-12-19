@@ -37,45 +37,47 @@ public partial class HlslParser : Parser {
 	protected static DFA[] decisionToDFA;
 	protected static PredictionContextCache sharedContextCache = new PredictionContextCache();
 	public const int
-		PP=1, LINE_COMMENT=2, BLOCK_COMMENT=3, WS=4, STRUCT=5, CBUFFER=6, TYPEDEF=7, 
-		REGISTER=8, PACKOFFSET=9, STATIC=10, CONST=11, UNIFORM=12, VOLATILE=13, 
-		ROW_MAJOR=14, COLUMN_MAJOR=15, PRECISE=16, GROUPSHARED=17, EXTERN=18, 
-		SHARED=19, INLINE=20, NOINTERPOLATION=21, LINEAR=22, CENTROID=23, NOPERSPECTIVE=24, 
-		SAMPLE=25, INOUT=26, IN=27, OUT=28, IF=29, ELSE=30, SWITCH=31, CASE=32, 
-		DEFAULT=33, WHILE=34, DO=35, FOR=36, RETURN=37, BREAK=38, CONTINUE=39, 
-		DISCARD=40, BOOLCONSTANT=41, FLOATCONSTANT=42, HEXCONSTANT=43, INTCONSTANT=44, 
-		IDENT=45, OR_OP=46, AND_OP=47, EQEQ=48, NEQ=49, LE=50, GE=51, LSHIFT=52, 
-		RSHIFT=53, INC=54, DEC=55, ADD_ASSIGN=56, SUB_ASSIGN=57, MUL_ASSIGN=58, 
-		DIV_ASSIGN=59, MOD_ASSIGN=60, LEFT_ASSIGN=61, RIGHT_ASSIGN=62, AND_ASSIGN=63, 
-		XOR_ASSIGN=64, OR_ASSIGN=65, LPAREN=66, RPAREN=67, LBRACK=68, RBRACK=69, 
-		LBRACE=70, RBRACE=71, DOT=72, COMMA=73, SEMI=74, COLON=75, QUESTION=76, 
-		ASSIGN=77, PLUS=78, MINUS=79, STAR=80, SLASH=81, PERCENT=82, BANG=83, 
-		TILDE=84, AMPERSAND=85, CARET=86, PIPE=87, LESS=88, GREATER=89;
+		PP=1, STRING=2, LINE_COMMENT=3, BLOCK_COMMENT=4, WS=5, STRUCT=6, CBUFFER=7, 
+		TYPEDEF=8, REGISTER=9, PACKOFFSET=10, STATIC=11, CONST=12, UNIFORM=13, 
+		VOLATILE=14, ROW_MAJOR=15, COLUMN_MAJOR=16, PRECISE=17, GROUPSHARED=18, 
+		EXTERN=19, SHARED=20, INLINE=21, NOINTERPOLATION=22, LINEAR=23, CENTROID=24, 
+		NOPERSPECTIVE=25, SAMPLE=26, INOUT=27, IN=28, OUT=29, IF=30, ELSE=31, 
+		SWITCH=32, CASE=33, DEFAULT=34, WHILE=35, DO=36, FOR=37, RETURN=38, BREAK=39, 
+		CONTINUE=40, DISCARD=41, BOOLCONSTANT=42, FLOATCONSTANT=43, HEXCONSTANT=44, 
+		INTCONSTANT=45, IDENT=46, OR_OP=47, AND_OP=48, EQEQ=49, NEQ=50, LE=51, 
+		GE=52, LSHIFT=53, RSHIFT=54, INC=55, DEC=56, ADD_ASSIGN=57, SUB_ASSIGN=58, 
+		MUL_ASSIGN=59, DIV_ASSIGN=60, MOD_ASSIGN=61, LEFT_ASSIGN=62, RIGHT_ASSIGN=63, 
+		AND_ASSIGN=64, XOR_ASSIGN=65, OR_ASSIGN=66, LPAREN=67, RPAREN=68, LBRACK=69, 
+		RBRACK=70, LBRACE=71, RBRACE=72, DOT=73, COMMA=74, SEMI=75, COLON=76, 
+		QUESTION=77, ASSIGN=78, PLUS=79, MINUS=80, STAR=81, SLASH=82, PERCENT=83, 
+		BANG=84, TILDE=85, AMPERSAND=86, CARET=87, PIPE=88, LESS=89, GREATER=90;
 	public const int
-		RULE_translationUnit = 0, RULE_externalItem = 1, RULE_ppLine = 2, RULE_typeName = 3, 
-		RULE_typeSpecifier = 4, RULE_typeArgument = 5, RULE_declaration = 6, RULE_cbufferDecl = 7, 
-		RULE_cbufferBody = 8, RULE_cbufferMember = 9, RULE_structDecl = 10, RULE_structBody = 11, 
-		RULE_structMember = 12, RULE_typedefDecl = 13, RULE_variableDecl = 14, 
-		RULE_fullySpecifiedType = 15, RULE_typeModifier = 16, RULE_variableDeclaratorList = 17, 
-		RULE_variableDeclarator = 18, RULE_initializer = 19, RULE_initializerList = 20, 
-		RULE_registerSpec = 21, RULE_registerSlot = 22, RULE_packoffsetSpec = 23, 
-		RULE_semantic = 24, RULE_functionDefinition = 25, RULE_parameterList = 26, 
-		RULE_parameter = 27, RULE_parameterModifier = 28, RULE_statement = 29, 
-		RULE_compoundStatement = 30, RULE_simpleStatement = 31, RULE_selectionRest = 32, 
-		RULE_switchBody = 33, RULE_caseLabel = 34, RULE_forInit = 35, RULE_condition = 36, 
-		RULE_expression = 37, RULE_assignmentExpression = 38, RULE_conditionalExpression = 39, 
-		RULE_logicalOrExpression = 40, RULE_logicalAndExpression = 41, RULE_inclusiveOrExpression = 42, 
-		RULE_exclusiveOrExpression = 43, RULE_andExpression = 44, RULE_equalityExpression = 45, 
-		RULE_relationalExpression = 46, RULE_shiftExpression = 47, RULE_additiveExpression = 48, 
-		RULE_multiplicativeExpression = 49, RULE_unaryExpression = 50, RULE_postfixExpression = 51, 
-		RULE_argumentList = 52, RULE_primaryExpression = 53, RULE_literal = 54;
+		RULE_translationUnit = 0, RULE_externalItem = 1, RULE_ppLine = 2, RULE_variantGuard = 3, 
+		RULE_keywordTest = 4, RULE_includeDirective = 5, RULE_typeName = 6, RULE_typeSpecifier = 7, 
+		RULE_typeArgument = 8, RULE_declaration = 9, RULE_cbufferDecl = 10, RULE_cbufferBody = 11, 
+		RULE_cbufferMember = 12, RULE_structDecl = 13, RULE_structBody = 14, RULE_structMember = 15, 
+		RULE_typedefDecl = 16, RULE_variableDecl = 17, RULE_fullySpecifiedType = 18, 
+		RULE_typeModifier = 19, RULE_variableDeclaratorList = 20, RULE_variableDeclarator = 21, 
+		RULE_initializer = 22, RULE_initializerList = 23, RULE_registerSpec = 24, 
+		RULE_registerSlot = 25, RULE_packoffsetSpec = 26, RULE_semantic = 27, 
+		RULE_functionDefinition = 28, RULE_attributeSpecifier = 29, RULE_parameterList = 30, 
+		RULE_parameter = 31, RULE_parameterModifier = 32, RULE_statement = 33, 
+		RULE_compoundStatement = 34, RULE_simpleStatement = 35, RULE_selectionRest = 36, 
+		RULE_switchBody = 37, RULE_caseLabel = 38, RULE_forInit = 39, RULE_condition = 40, 
+		RULE_expression = 41, RULE_assignmentExpression = 42, RULE_conditionalExpression = 43, 
+		RULE_logicalOrExpression = 44, RULE_logicalAndExpression = 45, RULE_inclusiveOrExpression = 46, 
+		RULE_exclusiveOrExpression = 47, RULE_andExpression = 48, RULE_equalityExpression = 49, 
+		RULE_relationalExpression = 50, RULE_shiftExpression = 51, RULE_additiveExpression = 52, 
+		RULE_multiplicativeExpression = 53, RULE_unaryExpression = 54, RULE_postfixExpression = 55, 
+		RULE_argumentList = 56, RULE_primaryExpression = 57, RULE_literal = 58;
 	public static readonly string[] ruleNames = {
-		"translationUnit", "externalItem", "ppLine", "typeName", "typeSpecifier", 
-		"typeArgument", "declaration", "cbufferDecl", "cbufferBody", "cbufferMember", 
-		"structDecl", "structBody", "structMember", "typedefDecl", "variableDecl", 
-		"fullySpecifiedType", "typeModifier", "variableDeclaratorList", "variableDeclarator", 
-		"initializer", "initializerList", "registerSpec", "registerSlot", "packoffsetSpec", 
-		"semantic", "functionDefinition", "parameterList", "parameter", "parameterModifier", 
+		"translationUnit", "externalItem", "ppLine", "variantGuard", "keywordTest", 
+		"includeDirective", "typeName", "typeSpecifier", "typeArgument", "declaration", 
+		"cbufferDecl", "cbufferBody", "cbufferMember", "structDecl", "structBody", 
+		"structMember", "typedefDecl", "variableDecl", "fullySpecifiedType", "typeModifier", 
+		"variableDeclaratorList", "variableDeclarator", "initializer", "initializerList", 
+		"registerSpec", "registerSlot", "packoffsetSpec", "semantic", "functionDefinition", 
+		"attributeSpecifier", "parameterList", "parameter", "parameterModifier", 
 		"statement", "compoundStatement", "simpleStatement", "selectionRest", 
 		"switchBody", "caseLabel", "forInit", "condition", "expression", "assignmentExpression", 
 		"conditionalExpression", "logicalOrExpression", "logicalAndExpression", 
@@ -86,26 +88,26 @@ public partial class HlslParser : Parser {
 	};
 
 	private static readonly string[] _LiteralNames = {
-		null, null, null, null, null, "'struct'", "'cbuffer'", "'typedef'", "'register'", 
-		"'packoffset'", "'static'", "'const'", "'uniform'", "'volatile'", "'row_major'", 
-		"'column_major'", "'precise'", "'groupshared'", "'extern'", "'shared'", 
-		"'inline'", "'nointerpolation'", "'linear'", "'centroid'", "'noperspective'", 
-		"'sample'", "'inout'", "'in'", "'out'", "'if'", "'else'", "'switch'", 
-		"'case'", "'default'", "'while'", "'do'", "'for'", "'return'", "'break'", 
-		"'continue'", "'discard'", null, null, null, null, null, "'||'", "'&&'", 
-		"'=='", "'!='", "'<='", "'>='", "'<<'", "'>>'", "'++'", "'--'", "'+='", 
-		"'-='", "'*='", "'/='", "'%='", "'<<='", "'>>='", "'&='", "'^='", "'|='", 
-		"'('", "')'", "'['", "']'", "'{'", "'}'", "'.'", "','", "';'", "':'", 
-		"'?'", "'='", "'+'", "'-'", "'*'", "'/'", "'%'", "'!'", "'~'", "'&'", 
-		"'^'", "'|'", "'<'", "'>'"
+		null, null, null, null, null, null, "'struct'", "'cbuffer'", "'typedef'", 
+		"'register'", "'packoffset'", "'static'", "'const'", "'uniform'", "'volatile'", 
+		"'row_major'", "'column_major'", "'precise'", "'groupshared'", "'extern'", 
+		"'shared'", "'inline'", "'nointerpolation'", "'linear'", "'centroid'", 
+		"'noperspective'", "'sample'", "'inout'", "'in'", "'out'", "'if'", "'else'", 
+		"'switch'", "'case'", "'default'", "'while'", "'do'", "'for'", "'return'", 
+		"'break'", "'continue'", "'discard'", null, null, null, null, null, "'||'", 
+		"'&&'", "'=='", "'!='", "'<='", "'>='", "'<<'", "'>>'", "'++'", "'--'", 
+		"'+='", "'-='", "'*='", "'/='", "'%='", "'<<='", "'>>='", "'&='", "'^='", 
+		"'|='", "'('", "')'", "'['", "']'", "'{'", "'}'", "'.'", "','", "';'", 
+		"':'", "'?'", "'='", "'+'", "'-'", "'*'", "'/'", "'%'", "'!'", "'~'", 
+		"'&'", "'^'", "'|'", "'<'", "'>'"
 	};
 	private static readonly string[] _SymbolicNames = {
-		null, "PP", "LINE_COMMENT", "BLOCK_COMMENT", "WS", "STRUCT", "CBUFFER", 
-		"TYPEDEF", "REGISTER", "PACKOFFSET", "STATIC", "CONST", "UNIFORM", "VOLATILE", 
-		"ROW_MAJOR", "COLUMN_MAJOR", "PRECISE", "GROUPSHARED", "EXTERN", "SHARED", 
-		"INLINE", "NOINTERPOLATION", "LINEAR", "CENTROID", "NOPERSPECTIVE", "SAMPLE", 
-		"INOUT", "IN", "OUT", "IF", "ELSE", "SWITCH", "CASE", "DEFAULT", "WHILE", 
-		"DO", "FOR", "RETURN", "BREAK", "CONTINUE", "DISCARD", "BOOLCONSTANT", 
+		null, "PP", "STRING", "LINE_COMMENT", "BLOCK_COMMENT", "WS", "STRUCT", 
+		"CBUFFER", "TYPEDEF", "REGISTER", "PACKOFFSET", "STATIC", "CONST", "UNIFORM", 
+		"VOLATILE", "ROW_MAJOR", "COLUMN_MAJOR", "PRECISE", "GROUPSHARED", "EXTERN", 
+		"SHARED", "INLINE", "NOINTERPOLATION", "LINEAR", "CENTROID", "NOPERSPECTIVE", 
+		"SAMPLE", "INOUT", "IN", "OUT", "IF", "ELSE", "SWITCH", "CASE", "DEFAULT", 
+		"WHILE", "DO", "FOR", "RETURN", "BREAK", "CONTINUE", "DISCARD", "BOOLCONSTANT", 
 		"FLOATCONSTANT", "HEXCONSTANT", "INTCONSTANT", "IDENT", "OR_OP", "AND_OP", 
 		"EQEQ", "NEQ", "LE", "GE", "LSHIFT", "RSHIFT", "INC", "DEC", "ADD_ASSIGN", 
 		"SUB_ASSIGN", "MUL_ASSIGN", "DIV_ASSIGN", "MOD_ASSIGN", "LEFT_ASSIGN", 
@@ -175,21 +177,21 @@ public partial class HlslParser : Parser {
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 113;
+			State = 121;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 35184439196898L) != 0) || _la==SEMI) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 70368878393794L) != 0) || _la==LBRACK || _la==SEMI) {
 				{
 				{
-				State = 110;
+				State = 118;
 				externalItem();
 				}
 				}
-				State = 115;
+				State = 123;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
-			State = 116;
+			State = 124;
 			Match(Eof);
 			}
 		}
@@ -233,34 +235,34 @@ public partial class HlslParser : Parser {
 		ExternalItemContext _localctx = new ExternalItemContext(Context, State);
 		EnterRule(_localctx, 2, RULE_externalItem);
 		try {
-			State = 122;
+			State = 130;
 			ErrorHandler.Sync(this);
 			switch ( Interpreter.AdaptivePredict(TokenStream,1,Context) ) {
 			case 1:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 118;
+				State = 126;
 				ppLine();
 				}
 				break;
 			case 2:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 119;
+				State = 127;
 				declaration();
 				}
 				break;
 			case 3:
 				EnterOuterAlt(_localctx, 3);
 				{
-				State = 120;
+				State = 128;
 				functionDefinition();
 				}
 				break;
 			case 4:
 				EnterOuterAlt(_localctx, 4);
 				{
-				State = 121;
+				State = 129;
 				Match(SEMI);
 				}
 				break;
@@ -299,8 +301,177 @@ public partial class HlslParser : Parser {
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 124;
+			State = 132;
 			Match(PP);
+			}
+		}
+		catch (RecognitionException re) {
+			_localctx.exception = re;
+			ErrorHandler.ReportError(this, re);
+			ErrorHandler.Recover(this, re);
+		}
+		finally {
+			ExitRule();
+		}
+		return _localctx;
+	}
+
+	public partial class VariantGuardContext : ParserRuleContext {
+		[System.Diagnostics.DebuggerNonUserCode] public KeywordTestContext[] keywordTest() {
+			return GetRuleContexts<KeywordTestContext>();
+		}
+		[System.Diagnostics.DebuggerNonUserCode] public KeywordTestContext keywordTest(int i) {
+			return GetRuleContext<KeywordTestContext>(i);
+		}
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode Eof() { return GetToken(HlslParser.Eof, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode[] AND_OP() { return GetTokens(HlslParser.AND_OP); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode AND_OP(int i) {
+			return GetToken(HlslParser.AND_OP, i);
+		}
+		public VariantGuardContext(ParserRuleContext parent, int invokingState)
+			: base(parent, invokingState)
+		{
+		}
+		public override int RuleIndex { get { return RULE_variantGuard; } }
+		[System.Diagnostics.DebuggerNonUserCode]
+		public override TResult Accept<TResult>(IParseTreeVisitor<TResult> visitor) {
+			IHlslVisitor<TResult> typedVisitor = visitor as IHlslVisitor<TResult>;
+			if (typedVisitor != null) return typedVisitor.VisitVariantGuard(this);
+			else return visitor.VisitChildren(this);
+		}
+	}
+
+	[RuleVersion(0)]
+	public VariantGuardContext variantGuard() {
+		VariantGuardContext _localctx = new VariantGuardContext(Context, State);
+		EnterRule(_localctx, 6, RULE_variantGuard);
+		int _la;
+		try {
+			EnterOuterAlt(_localctx, 1);
+			{
+			State = 134;
+			keywordTest();
+			State = 139;
+			ErrorHandler.Sync(this);
+			_la = TokenStream.LA(1);
+			while (_la==AND_OP) {
+				{
+				{
+				State = 135;
+				Match(AND_OP);
+				State = 136;
+				keywordTest();
+				}
+				}
+				State = 141;
+				ErrorHandler.Sync(this);
+				_la = TokenStream.LA(1);
+			}
+			State = 142;
+			Match(Eof);
+			}
+		}
+		catch (RecognitionException re) {
+			_localctx.exception = re;
+			ErrorHandler.ReportError(this, re);
+			ErrorHandler.Recover(this, re);
+		}
+		finally {
+			ExitRule();
+		}
+		return _localctx;
+	}
+
+	public partial class KeywordTestContext : ParserRuleContext {
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode[] IDENT() { return GetTokens(HlslParser.IDENT); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode IDENT(int i) {
+			return GetToken(HlslParser.IDENT, i);
+		}
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode LPAREN() { return GetToken(HlslParser.LPAREN, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode RPAREN() { return GetToken(HlslParser.RPAREN, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode BANG() { return GetToken(HlslParser.BANG, 0); }
+		public KeywordTestContext(ParserRuleContext parent, int invokingState)
+			: base(parent, invokingState)
+		{
+		}
+		public override int RuleIndex { get { return RULE_keywordTest; } }
+		[System.Diagnostics.DebuggerNonUserCode]
+		public override TResult Accept<TResult>(IParseTreeVisitor<TResult> visitor) {
+			IHlslVisitor<TResult> typedVisitor = visitor as IHlslVisitor<TResult>;
+			if (typedVisitor != null) return typedVisitor.VisitKeywordTest(this);
+			else return visitor.VisitChildren(this);
+		}
+	}
+
+	[RuleVersion(0)]
+	public KeywordTestContext keywordTest() {
+		KeywordTestContext _localctx = new KeywordTestContext(Context, State);
+		EnterRule(_localctx, 8, RULE_keywordTest);
+		int _la;
+		try {
+			EnterOuterAlt(_localctx, 1);
+			{
+			State = 145;
+			ErrorHandler.Sync(this);
+			_la = TokenStream.LA(1);
+			if (_la==BANG) {
+				{
+				State = 144;
+				Match(BANG);
+				}
+			}
+
+			State = 147;
+			Match(IDENT);
+			State = 148;
+			Match(LPAREN);
+			State = 149;
+			Match(IDENT);
+			State = 150;
+			Match(RPAREN);
+			}
+		}
+		catch (RecognitionException re) {
+			_localctx.exception = re;
+			ErrorHandler.ReportError(this, re);
+			ErrorHandler.Recover(this, re);
+		}
+		finally {
+			ExitRule();
+		}
+		return _localctx;
+	}
+
+	public partial class IncludeDirectiveContext : ParserRuleContext {
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode IDENT() { return GetToken(HlslParser.IDENT, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode STRING() { return GetToken(HlslParser.STRING, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode Eof() { return GetToken(HlslParser.Eof, 0); }
+		public IncludeDirectiveContext(ParserRuleContext parent, int invokingState)
+			: base(parent, invokingState)
+		{
+		}
+		public override int RuleIndex { get { return RULE_includeDirective; } }
+		[System.Diagnostics.DebuggerNonUserCode]
+		public override TResult Accept<TResult>(IParseTreeVisitor<TResult> visitor) {
+			IHlslVisitor<TResult> typedVisitor = visitor as IHlslVisitor<TResult>;
+			if (typedVisitor != null) return typedVisitor.VisitIncludeDirective(this);
+			else return visitor.VisitChildren(this);
+		}
+	}
+
+	[RuleVersion(0)]
+	public IncludeDirectiveContext includeDirective() {
+		IncludeDirectiveContext _localctx = new IncludeDirectiveContext(Context, State);
+		EnterRule(_localctx, 10, RULE_includeDirective);
+		try {
+			EnterOuterAlt(_localctx, 1);
+			{
+			State = 152;
+			Match(IDENT);
+			State = 153;
+			Match(STRING);
+			State = 154;
+			Match(Eof);
 			}
 		}
 		catch (RecognitionException re) {
@@ -332,11 +503,11 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public TypeNameContext typeName() {
 		TypeNameContext _localctx = new TypeNameContext(Context, State);
-		EnterRule(_localctx, 6, RULE_typeName);
+		EnterRule(_localctx, 12, RULE_typeName);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 126;
+			State = 156;
 			Match(IDENT);
 			}
 		}
@@ -383,39 +554,39 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public TypeSpecifierContext typeSpecifier() {
 		TypeSpecifierContext _localctx = new TypeSpecifierContext(Context, State);
-		EnterRule(_localctx, 8, RULE_typeSpecifier);
+		EnterRule(_localctx, 14, RULE_typeSpecifier);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 128;
+			State = 158;
 			typeName();
-			State = 140;
+			State = 170;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==LESS) {
 				{
-				State = 129;
+				State = 159;
 				Match(LESS);
-				State = 130;
+				State = 160;
 				typeArgument();
-				State = 135;
+				State = 165;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 				while (_la==COMMA) {
 					{
 					{
-					State = 131;
+					State = 161;
 					Match(COMMA);
-					State = 132;
+					State = 162;
 					typeArgument();
 					}
 					}
-					State = 137;
+					State = 167;
 					ErrorHandler.Sync(this);
 					_la = TokenStream.LA(1);
 				}
-				State = 138;
+				State = 168;
 				Match(GREATER);
 				}
 			}
@@ -454,22 +625,22 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public TypeArgumentContext typeArgument() {
 		TypeArgumentContext _localctx = new TypeArgumentContext(Context, State);
-		EnterRule(_localctx, 10, RULE_typeArgument);
+		EnterRule(_localctx, 16, RULE_typeArgument);
 		try {
-			State = 144;
+			State = 174;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
 			case IDENT:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 142;
+				State = 172;
 				typeSpecifier();
 				}
 				break;
 			case INTCONSTANT:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 143;
+				State = 173;
 				Match(INTCONSTANT);
 				}
 				break;
@@ -517,29 +688,29 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public DeclarationContext declaration() {
 		DeclarationContext _localctx = new DeclarationContext(Context, State);
-		EnterRule(_localctx, 12, RULE_declaration);
+		EnterRule(_localctx, 18, RULE_declaration);
 		try {
-			State = 150;
+			State = 180;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
 			case CBUFFER:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 146;
+				State = 176;
 				cbufferDecl();
 				}
 				break;
 			case STRUCT:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 147;
+				State = 177;
 				structDecl();
 				}
 				break;
 			case TYPEDEF:
 				EnterOuterAlt(_localctx, 3);
 				{
-				State = 148;
+				State = 178;
 				typedefDecl();
 				}
 				break;
@@ -562,7 +733,7 @@ public partial class HlslParser : Parser {
 			case IDENT:
 				EnterOuterAlt(_localctx, 4);
 				{
-				State = 149;
+				State = 179;
 				variableDecl();
 				}
 				break;
@@ -610,39 +781,39 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public CbufferDeclContext cbufferDecl() {
 		CbufferDeclContext _localctx = new CbufferDeclContext(Context, State);
-		EnterRule(_localctx, 14, RULE_cbufferDecl);
+		EnterRule(_localctx, 20, RULE_cbufferDecl);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 152;
+			State = 182;
 			Match(CBUFFER);
-			State = 153;
+			State = 183;
 			Match(IDENT);
-			State = 156;
+			State = 186;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==COLON) {
 				{
-				State = 154;
+				State = 184;
 				Match(COLON);
-				State = 155;
+				State = 185;
 				registerSpec();
 				}
 			}
 
-			State = 158;
+			State = 188;
 			Match(LBRACE);
-			State = 159;
+			State = 189;
 			cbufferBody();
-			State = 160;
+			State = 190;
 			Match(RBRACE);
-			State = 162;
+			State = 192;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,7,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,9,Context) ) {
 			case 1:
 				{
-				State = 161;
+				State = 191;
 				Match(SEMI);
 				}
 				break;
@@ -693,17 +864,17 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public CbufferBodyContext cbufferBody() {
 		CbufferBodyContext _localctx = new CbufferBodyContext(Context, State);
-		EnterRule(_localctx, 16, RULE_cbufferBody);
+		EnterRule(_localctx, 22, RULE_cbufferBody);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 169;
+			State = 199;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 35184439196674L) != 0) || _la==SEMI) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 70368878393346L) != 0) || _la==SEMI) {
 				{
-				State = 167;
+				State = 197;
 				ErrorHandler.Sync(this);
 				switch (TokenStream.LA(1)) {
 				case STATIC:
@@ -724,19 +895,19 @@ public partial class HlslParser : Parser {
 				case SAMPLE:
 				case IDENT:
 					{
-					State = 164;
+					State = 194;
 					cbufferMember();
 					}
 					break;
 				case PP:
 					{
-					State = 165;
+					State = 195;
 					ppLine();
 					}
 					break;
 				case SEMI:
 					{
-					State = 166;
+					State = 196;
 					Match(SEMI);
 					}
 					break;
@@ -744,7 +915,7 @@ public partial class HlslParser : Parser {
 					throw new NoViableAltException(this);
 				}
 				}
-				State = 171;
+				State = 201;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -789,28 +960,28 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public CbufferMemberContext cbufferMember() {
 		CbufferMemberContext _localctx = new CbufferMemberContext(Context, State);
-		EnterRule(_localctx, 18, RULE_cbufferMember);
+		EnterRule(_localctx, 24, RULE_cbufferMember);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 172;
+			State = 202;
 			fullySpecifiedType();
-			State = 173;
+			State = 203;
 			variableDeclarator();
-			State = 176;
+			State = 206;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==COLON) {
 				{
-				State = 174;
+				State = 204;
 				Match(COLON);
-				State = 175;
+				State = 205;
 				packoffsetSpec();
 				}
 			}
 
-			State = 178;
+			State = 208;
 			Match(SEMI);
 			}
 		}
@@ -850,21 +1021,21 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public StructDeclContext structDecl() {
 		StructDeclContext _localctx = new StructDeclContext(Context, State);
-		EnterRule(_localctx, 20, RULE_structDecl);
+		EnterRule(_localctx, 26, RULE_structDecl);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 180;
+			State = 210;
 			Match(STRUCT);
-			State = 181;
+			State = 211;
 			Match(IDENT);
-			State = 182;
+			State = 212;
 			Match(LBRACE);
-			State = 183;
+			State = 213;
 			structBody();
-			State = 184;
+			State = 214;
 			Match(RBRACE);
-			State = 185;
+			State = 215;
 			Match(SEMI);
 			}
 		}
@@ -912,17 +1083,17 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public StructBodyContext structBody() {
 		StructBodyContext _localctx = new StructBodyContext(Context, State);
-		EnterRule(_localctx, 22, RULE_structBody);
+		EnterRule(_localctx, 28, RULE_structBody);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 192;
+			State = 222;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 35184439196674L) != 0) || _la==SEMI) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 70368878393346L) != 0) || _la==SEMI) {
 				{
-				State = 190;
+				State = 220;
 				ErrorHandler.Sync(this);
 				switch (TokenStream.LA(1)) {
 				case STATIC:
@@ -943,19 +1114,19 @@ public partial class HlslParser : Parser {
 				case SAMPLE:
 				case IDENT:
 					{
-					State = 187;
+					State = 217;
 					structMember();
 					}
 					break;
 				case PP:
 					{
-					State = 188;
+					State = 218;
 					ppLine();
 					}
 					break;
 				case SEMI:
 					{
-					State = 189;
+					State = 219;
 					Match(SEMI);
 					}
 					break;
@@ -963,7 +1134,7 @@ public partial class HlslParser : Parser {
 					throw new NoViableAltException(this);
 				}
 				}
-				State = 194;
+				State = 224;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -1008,28 +1179,28 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public StructMemberContext structMember() {
 		StructMemberContext _localctx = new StructMemberContext(Context, State);
-		EnterRule(_localctx, 24, RULE_structMember);
+		EnterRule(_localctx, 30, RULE_structMember);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 195;
+			State = 225;
 			fullySpecifiedType();
-			State = 196;
+			State = 226;
 			variableDeclarator();
-			State = 199;
+			State = 229;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==COLON) {
 				{
-				State = 197;
+				State = 227;
 				Match(COLON);
-				State = 198;
+				State = 228;
 				semantic();
 				}
 			}
 
-			State = 201;
+			State = 231;
 			Match(SEMI);
 			}
 		}
@@ -1067,17 +1238,17 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public TypedefDeclContext typedefDecl() {
 		TypedefDeclContext _localctx = new TypedefDeclContext(Context, State);
-		EnterRule(_localctx, 26, RULE_typedefDecl);
+		EnterRule(_localctx, 32, RULE_typedefDecl);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 203;
+			State = 233;
 			Match(TYPEDEF);
-			State = 204;
+			State = 234;
 			typeSpecifier();
-			State = 205;
+			State = 235;
 			Match(IDENT);
-			State = 206;
+			State = 236;
 			Match(SEMI);
 			}
 		}
@@ -1116,15 +1287,15 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public VariableDeclContext variableDecl() {
 		VariableDeclContext _localctx = new VariableDeclContext(Context, State);
-		EnterRule(_localctx, 28, RULE_variableDecl);
+		EnterRule(_localctx, 34, RULE_variableDecl);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 208;
+			State = 238;
 			fullySpecifiedType();
-			State = 209;
+			State = 239;
 			variableDeclaratorList();
-			State = 210;
+			State = 240;
 			Match(SEMI);
 			}
 		}
@@ -1165,26 +1336,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public FullySpecifiedTypeContext fullySpecifiedType() {
 		FullySpecifiedTypeContext _localctx = new FullySpecifiedTypeContext(Context, State);
-		EnterRule(_localctx, 30, RULE_fullySpecifiedType);
+		EnterRule(_localctx, 36, RULE_fullySpecifiedType);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 215;
+			State = 245;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 67107840L) != 0)) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 134215680L) != 0)) {
 				{
 				{
-				State = 212;
+				State = 242;
 				typeModifier();
 				}
 				}
-				State = 217;
+				State = 247;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
-			State = 218;
+			State = 248;
 			typeSpecifier();
 			}
 		}
@@ -1232,14 +1403,14 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public TypeModifierContext typeModifier() {
 		TypeModifierContext _localctx = new TypeModifierContext(Context, State);
-		EnterRule(_localctx, 32, RULE_typeModifier);
+		EnterRule(_localctx, 38, RULE_typeModifier);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 220;
+			State = 250;
 			_la = TokenStream.LA(1);
-			if ( !((((_la) & ~0x3f) == 0 && ((1L << _la) & 67107840L) != 0)) ) {
+			if ( !((((_la) & ~0x3f) == 0 && ((1L << _la) & 134215680L) != 0)) ) {
 			ErrorHandler.RecoverInline(this);
 			}
 			else {
@@ -1286,26 +1457,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public VariableDeclaratorListContext variableDeclaratorList() {
 		VariableDeclaratorListContext _localctx = new VariableDeclaratorListContext(Context, State);
-		EnterRule(_localctx, 34, RULE_variableDeclaratorList);
+		EnterRule(_localctx, 40, RULE_variableDeclaratorList);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 222;
+			State = 252;
 			variableDeclarator();
-			State = 227;
+			State = 257;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==COMMA) {
 				{
 				{
-				State = 223;
+				State = 253;
 				Match(COMMA);
-				State = 224;
+				State = 254;
 				variableDeclarator();
 				}
 				}
-				State = 229;
+				State = 259;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -1362,59 +1533,59 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public VariableDeclaratorContext variableDeclarator() {
 		VariableDeclaratorContext _localctx = new VariableDeclaratorContext(Context, State);
-		EnterRule(_localctx, 36, RULE_variableDeclarator);
+		EnterRule(_localctx, 42, RULE_variableDeclarator);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 230;
+			State = 260;
 			Match(IDENT);
-			State = 238;
+			State = 268;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==LBRACK) {
 				{
 				{
-				State = 231;
+				State = 261;
 				Match(LBRACK);
-				State = 233;
+				State = 263;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
-				if (((((_la - 41)) & ~0x3f) == 0 && ((1L << (_la - 41)) & 13606489972767L) != 0)) {
+				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730498736132L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
 					{
-					State = 232;
+					State = 262;
 					expression();
 					}
 				}
 
-				State = 235;
+				State = 265;
 				Match(RBRACK);
 				}
 				}
-				State = 240;
+				State = 270;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
-			State = 243;
+			State = 273;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,18,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,20,Context) ) {
 			case 1:
 				{
-				State = 241;
+				State = 271;
 				Match(COLON);
-				State = 242;
+				State = 272;
 				registerSpec();
 				}
 				break;
 			}
-			State = 247;
+			State = 277;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==ASSIGN) {
 				{
-				State = 245;
+				State = 275;
 				Match(ASSIGN);
-				State = 246;
+				State = 276;
 				initializer();
 				}
 			}
@@ -1458,12 +1629,13 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public InitializerContext initializer() {
 		InitializerContext _localctx = new InitializerContext(Context, State);
-		EnterRule(_localctx, 38, RULE_initializer);
+		EnterRule(_localctx, 44, RULE_initializer);
 		int _la;
 		try {
-			State = 257;
+			State = 287;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
+			case STRING:
 			case BOOLCONSTANT:
 			case FLOATCONSTANT:
 			case HEXCONSTANT:
@@ -1478,28 +1650,28 @@ public partial class HlslParser : Parser {
 			case TILDE:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 249;
+				State = 279;
 				assignmentExpression();
 				}
 				break;
 			case LBRACE:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 250;
+				State = 280;
 				Match(LBRACE);
-				State = 251;
+				State = 281;
 				initializerList();
-				State = 253;
+				State = 283;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 				if (_la==COMMA) {
 					{
-					State = 252;
+					State = 282;
 					Match(COMMA);
 					}
 				}
 
-				State = 255;
+				State = 285;
 				Match(RBRACE);
 				}
 				break;
@@ -1545,30 +1717,30 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public InitializerListContext initializerList() {
 		InitializerListContext _localctx = new InitializerListContext(Context, State);
-		EnterRule(_localctx, 40, RULE_initializerList);
+		EnterRule(_localctx, 46, RULE_initializerList);
 		try {
 			int _alt;
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 259;
+			State = 289;
 			initializer();
-			State = 264;
+			State = 294;
 			ErrorHandler.Sync(this);
-			_alt = Interpreter.AdaptivePredict(TokenStream,22,Context);
+			_alt = Interpreter.AdaptivePredict(TokenStream,24,Context);
 			while ( _alt!=2 && _alt!=global::Antlr4.Runtime.Atn.ATN.INVALID_ALT_NUMBER ) {
 				if ( _alt==1 ) {
 					{
 					{
-					State = 260;
+					State = 290;
 					Match(COMMA);
-					State = 261;
+					State = 291;
 					initializer();
 					}
 					} 
 				}
-				State = 266;
+				State = 296;
 				ErrorHandler.Sync(this);
-				_alt = Interpreter.AdaptivePredict(TokenStream,22,Context);
+				_alt = Interpreter.AdaptivePredict(TokenStream,24,Context);
 			}
 			}
 		}
@@ -1613,34 +1785,34 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public RegisterSpecContext registerSpec() {
 		RegisterSpecContext _localctx = new RegisterSpecContext(Context, State);
-		EnterRule(_localctx, 42, RULE_registerSpec);
+		EnterRule(_localctx, 48, RULE_registerSpec);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 267;
+			State = 297;
 			Match(REGISTER);
-			State = 268;
+			State = 298;
 			Match(LPAREN);
-			State = 269;
+			State = 299;
 			registerSlot();
-			State = 274;
+			State = 304;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==COMMA) {
 				{
 				{
-				State = 270;
+				State = 300;
 				Match(COMMA);
-				State = 271;
+				State = 301;
 				registerSlot();
 				}
 				}
-				State = 276;
+				State = 306;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
-			State = 277;
+			State = 307;
 			Match(RPAREN);
 			}
 		}
@@ -1677,25 +1849,25 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public RegisterSlotContext registerSlot() {
 		RegisterSlotContext _localctx = new RegisterSlotContext(Context, State);
-		EnterRule(_localctx, 44, RULE_registerSlot);
+		EnterRule(_localctx, 50, RULE_registerSlot);
 		int _la;
 		try {
-			State = 285;
+			State = 315;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,25,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,27,Context) ) {
 			case 1:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 279;
+				State = 309;
 				Match(IDENT);
-				State = 282;
+				State = 312;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 				if (_la==ASSIGN) {
 					{
-					State = 280;
+					State = 310;
 					Match(ASSIGN);
-					State = 281;
+					State = 311;
 					expression();
 					}
 				}
@@ -1705,7 +1877,7 @@ public partial class HlslParser : Parser {
 			case 2:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 284;
+				State = 314;
 				expression();
 				}
 				break;
@@ -1745,17 +1917,17 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public PackoffsetSpecContext packoffsetSpec() {
 		PackoffsetSpecContext _localctx = new PackoffsetSpecContext(Context, State);
-		EnterRule(_localctx, 46, RULE_packoffsetSpec);
+		EnterRule(_localctx, 52, RULE_packoffsetSpec);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 287;
+			State = 317;
 			Match(PACKOFFSET);
-			State = 288;
+			State = 318;
 			Match(LPAREN);
-			State = 289;
+			State = 319;
 			expression();
-			State = 290;
+			State = 320;
 			Match(RPAREN);
 			}
 		}
@@ -1788,11 +1960,11 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public SemanticContext semantic() {
 		SemanticContext _localctx = new SemanticContext(Context, State);
-		EnterRule(_localctx, 48, RULE_semantic);
+		EnterRule(_localctx, 54, RULE_semantic);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 292;
+			State = 322;
 			Match(IDENT);
 			}
 		}
@@ -1818,6 +1990,12 @@ public partial class HlslParser : Parser {
 		[System.Diagnostics.DebuggerNonUserCode] public CompoundStatementContext compoundStatement() {
 			return GetRuleContext<CompoundStatementContext>(0);
 		}
+		[System.Diagnostics.DebuggerNonUserCode] public AttributeSpecifierContext[] attributeSpecifier() {
+			return GetRuleContexts<AttributeSpecifierContext>();
+		}
+		[System.Diagnostics.DebuggerNonUserCode] public AttributeSpecifierContext attributeSpecifier(int i) {
+			return GetRuleContext<AttributeSpecifierContext>(i);
+		}
 		[System.Diagnostics.DebuggerNonUserCode] public ParameterListContext parameterList() {
 			return GetRuleContext<ParameterListContext>(0);
 		}
@@ -1841,59 +2019,144 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public FunctionDefinitionContext functionDefinition() {
 		FunctionDefinitionContext _localctx = new FunctionDefinitionContext(Context, State);
-		EnterRule(_localctx, 50, RULE_functionDefinition);
+		EnterRule(_localctx, 56, RULE_functionDefinition);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 294;
-			fullySpecifiedType();
-			State = 295;
-			Match(IDENT);
-			State = 296;
-			Match(LPAREN);
-			State = 298;
+			State = 327;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 35184841971712L) != 0)) {
+			while (_la==LBRACK) {
 				{
-				State = 297;
+				{
+				State = 324;
+				attributeSpecifier();
+				}
+				}
+				State = 329;
+				ErrorHandler.Sync(this);
+				_la = TokenStream.LA(1);
+			}
+			State = 330;
+			fullySpecifiedType();
+			State = 331;
+			Match(IDENT);
+			State = 332;
+			Match(LPAREN);
+			State = 334;
+			ErrorHandler.Sync(this);
+			_la = TokenStream.LA(1);
+			if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 70369683943424L) != 0)) {
+				{
+				State = 333;
 				parameterList();
 				}
 			}
 
-			State = 300;
+			State = 336;
 			Match(RPAREN);
-			State = 303;
+			State = 339;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==COLON) {
 				{
-				State = 301;
+				State = 337;
 				Match(COLON);
-				State = 302;
+				State = 338;
 				semantic();
 				}
 			}
 
-			State = 307;
+			State = 343;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
 			case SEMI:
 				{
-				State = 305;
+				State = 341;
 				Match(SEMI);
 				}
 				break;
 			case LBRACE:
 				{
-				State = 306;
+				State = 342;
 				compoundStatement();
 				}
 				break;
 			default:
 				throw new NoViableAltException(this);
 			}
+			}
+		}
+		catch (RecognitionException re) {
+			_localctx.exception = re;
+			ErrorHandler.ReportError(this, re);
+			ErrorHandler.Recover(this, re);
+		}
+		finally {
+			ExitRule();
+		}
+		return _localctx;
+	}
+
+	public partial class AttributeSpecifierContext : ParserRuleContext {
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode LBRACK() { return GetToken(HlslParser.LBRACK, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode IDENT() { return GetToken(HlslParser.IDENT, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode RBRACK() { return GetToken(HlslParser.RBRACK, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode LPAREN() { return GetToken(HlslParser.LPAREN, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode RPAREN() { return GetToken(HlslParser.RPAREN, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ArgumentListContext argumentList() {
+			return GetRuleContext<ArgumentListContext>(0);
+		}
+		public AttributeSpecifierContext(ParserRuleContext parent, int invokingState)
+			: base(parent, invokingState)
+		{
+		}
+		public override int RuleIndex { get { return RULE_attributeSpecifier; } }
+		[System.Diagnostics.DebuggerNonUserCode]
+		public override TResult Accept<TResult>(IParseTreeVisitor<TResult> visitor) {
+			IHlslVisitor<TResult> typedVisitor = visitor as IHlslVisitor<TResult>;
+			if (typedVisitor != null) return typedVisitor.VisitAttributeSpecifier(this);
+			else return visitor.VisitChildren(this);
+		}
+	}
+
+	[RuleVersion(0)]
+	public AttributeSpecifierContext attributeSpecifier() {
+		AttributeSpecifierContext _localctx = new AttributeSpecifierContext(Context, State);
+		EnterRule(_localctx, 58, RULE_attributeSpecifier);
+		int _la;
+		try {
+			EnterOuterAlt(_localctx, 1);
+			{
+			State = 345;
+			Match(LBRACK);
+			State = 346;
+			Match(IDENT);
+			State = 352;
+			ErrorHandler.Sync(this);
+			_la = TokenStream.LA(1);
+			if (_la==LPAREN) {
+				{
+				State = 347;
+				Match(LPAREN);
+				State = 349;
+				ErrorHandler.Sync(this);
+				_la = TokenStream.LA(1);
+				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730498736132L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
+					{
+					State = 348;
+					argumentList();
+					}
+				}
+
+				State = 351;
+				Match(RPAREN);
+				}
+			}
+
+			State = 354;
+			Match(RBRACK);
 			}
 		}
 		catch (RecognitionException re) {
@@ -1934,26 +2197,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ParameterListContext parameterList() {
 		ParameterListContext _localctx = new ParameterListContext(Context, State);
-		EnterRule(_localctx, 52, RULE_parameterList);
+		EnterRule(_localctx, 60, RULE_parameterList);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 309;
+			State = 356;
 			parameter();
-			State = 314;
+			State = 361;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==COMMA) {
 				{
 				{
-				State = 310;
+				State = 357;
 				Match(COMMA);
-				State = 311;
+				State = 358;
 				parameter();
 				}
 				}
-				State = 316;
+				State = 363;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -2005,57 +2268,57 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ParameterContext parameter() {
 		ParameterContext _localctx = new ParameterContext(Context, State);
-		EnterRule(_localctx, 54, RULE_parameter);
+		EnterRule(_localctx, 62, RULE_parameter);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 320;
+			State = 367;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 469882880L) != 0)) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 939765760L) != 0)) {
 				{
 				{
-				State = 317;
+				State = 364;
 				parameterModifier();
 				}
 				}
-				State = 322;
+				State = 369;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
-			State = 323;
+			State = 370;
 			typeSpecifier();
-			State = 325;
+			State = 372;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==IDENT) {
 				{
-				State = 324;
+				State = 371;
 				Match(IDENT);
 				}
 			}
 
-			State = 329;
+			State = 376;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==COLON) {
 				{
-				State = 327;
+				State = 374;
 				Match(COLON);
-				State = 328;
+				State = 375;
 				semantic();
 				}
 			}
 
-			State = 333;
+			State = 380;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==ASSIGN) {
 				{
-				State = 331;
+				State = 378;
 				Match(ASSIGN);
-				State = 332;
+				State = 379;
 				initializer();
 				}
 			}
@@ -2098,14 +2361,14 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ParameterModifierContext parameterModifier() {
 		ParameterModifierContext _localctx = new ParameterModifierContext(Context, State);
-		EnterRule(_localctx, 56, RULE_parameterModifier);
+		EnterRule(_localctx, 64, RULE_parameterModifier);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 335;
+			State = 382;
 			_la = TokenStream.LA(1);
-			if ( !((((_la) & ~0x3f) == 0 && ((1L << _la) & 469882880L) != 0)) ) {
+			if ( !((((_la) & ~0x3f) == 0 && ((1L << _la) & 939765760L) != 0)) ) {
 			ErrorHandler.RecoverInline(this);
 			}
 			else {
@@ -2276,24 +2539,72 @@ public partial class HlslParser : Parser {
 			else return visitor.VisitChildren(this);
 		}
 	}
+	public partial class AttributedStmtContext : StatementContext {
+		[System.Diagnostics.DebuggerNonUserCode] public StatementContext statement() {
+			return GetRuleContext<StatementContext>(0);
+		}
+		[System.Diagnostics.DebuggerNonUserCode] public AttributeSpecifierContext[] attributeSpecifier() {
+			return GetRuleContexts<AttributeSpecifierContext>();
+		}
+		[System.Diagnostics.DebuggerNonUserCode] public AttributeSpecifierContext attributeSpecifier(int i) {
+			return GetRuleContext<AttributeSpecifierContext>(i);
+		}
+		public AttributedStmtContext(StatementContext context) { CopyFrom(context); }
+		[System.Diagnostics.DebuggerNonUserCode]
+		public override TResult Accept<TResult>(IParseTreeVisitor<TResult> visitor) {
+			IHlslVisitor<TResult> typedVisitor = visitor as IHlslVisitor<TResult>;
+			if (typedVisitor != null) return typedVisitor.VisitAttributedStmt(this);
+			else return visitor.VisitChildren(this);
+		}
+	}
 
 	[RuleVersion(0)]
 	public StatementContext statement() {
 		StatementContext _localctx = new StatementContext(Context, State);
-		EnterRule(_localctx, 58, RULE_statement);
+		EnterRule(_localctx, 66, RULE_statement);
 		int _la;
 		try {
-			State = 385;
+			int _alt;
+			State = 439;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
-			case LBRACE:
-				_localctx = new CompoundStmtContext(_localctx);
+			case LBRACK:
+				_localctx = new AttributedStmtContext(_localctx);
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 337;
+				State = 385;
+				ErrorHandler.Sync(this);
+				_alt = 1;
+				do {
+					switch (_alt) {
+					case 1:
+						{
+						{
+						State = 384;
+						attributeSpecifier();
+						}
+						}
+						break;
+					default:
+						throw new NoViableAltException(this);
+					}
+					State = 387;
+					ErrorHandler.Sync(this);
+					_alt = Interpreter.AdaptivePredict(TokenStream,39,Context);
+				} while ( _alt!=2 && _alt!=global::Antlr4.Runtime.Atn.ATN.INVALID_ALT_NUMBER );
+				State = 389;
+				statement();
+				}
+				break;
+			case LBRACE:
+				_localctx = new CompoundStmtContext(_localctx);
+				EnterOuterAlt(_localctx, 2);
+				{
+				State = 391;
 				compoundStatement();
 				}
 				break;
+			case STRING:
 			case STRUCT:
 			case CBUFFER:
 			case TYPEDEF:
@@ -2330,139 +2641,139 @@ public partial class HlslParser : Parser {
 			case BANG:
 			case TILDE:
 				_localctx = new SimpleStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 2);
+				EnterOuterAlt(_localctx, 3);
 				{
-				State = 338;
+				State = 392;
 				simpleStatement();
 				}
 				break;
 			case IF:
 				_localctx = new IfStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 3);
+				EnterOuterAlt(_localctx, 4);
 				{
-				State = 339;
+				State = 393;
 				Match(IF);
-				State = 340;
+				State = 394;
 				Match(LPAREN);
-				State = 341;
+				State = 395;
 				expression();
-				State = 342;
+				State = 396;
 				Match(RPAREN);
-				State = 343;
+				State = 397;
 				selectionRest();
 				}
 				break;
 			case SWITCH:
 				_localctx = new SwitchStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 4);
+				EnterOuterAlt(_localctx, 5);
 				{
-				State = 345;
+				State = 399;
 				Match(SWITCH);
-				State = 346;
+				State = 400;
 				Match(LPAREN);
-				State = 347;
+				State = 401;
 				expression();
-				State = 348;
+				State = 402;
 				Match(RPAREN);
-				State = 349;
+				State = 403;
 				Match(LBRACE);
-				State = 350;
+				State = 404;
 				switchBody();
-				State = 351;
+				State = 405;
 				Match(RBRACE);
 				}
 				break;
 			case WHILE:
 				_localctx = new WhileStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 5);
+				EnterOuterAlt(_localctx, 6);
 				{
-				State = 353;
+				State = 407;
 				Match(WHILE);
-				State = 354;
+				State = 408;
 				Match(LPAREN);
-				State = 355;
+				State = 409;
 				condition();
-				State = 356;
+				State = 410;
 				Match(RPAREN);
-				State = 357;
+				State = 411;
 				statement();
 				}
 				break;
 			case DO:
 				_localctx = new DoStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 6);
+				EnterOuterAlt(_localctx, 7);
 				{
-				State = 359;
+				State = 413;
 				Match(DO);
-				State = 360;
+				State = 414;
 				statement();
-				State = 361;
+				State = 415;
 				Match(WHILE);
-				State = 362;
+				State = 416;
 				Match(LPAREN);
-				State = 363;
+				State = 417;
 				expression();
-				State = 364;
+				State = 418;
 				Match(RPAREN);
-				State = 365;
+				State = 419;
 				Match(SEMI);
 				}
 				break;
 			case FOR:
 				_localctx = new ForStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 7);
+				EnterOuterAlt(_localctx, 8);
 				{
-				State = 367;
+				State = 421;
 				Match(FOR);
-				State = 368;
+				State = 422;
 				Match(LPAREN);
-				State = 369;
+				State = 423;
 				forInit();
-				State = 371;
+				State = 425;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
-				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 54111365316475904L) != 0) || ((((_la - 66)) & ~0x3f) == 0 && ((1L << (_la - 66)) & 405505L) != 0)) {
+				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730632951812L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
 					{
-					State = 370;
+					State = 424;
 					condition();
 					}
 				}
 
-				State = 373;
+				State = 427;
 				Match(SEMI);
-				State = 375;
+				State = 429;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
-				if (((((_la - 41)) & ~0x3f) == 0 && ((1L << (_la - 41)) & 13606489972767L) != 0)) {
+				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730498736132L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
 					{
-					State = 374;
+					State = 428;
 					expression();
 					}
 				}
 
-				State = 377;
+				State = 431;
 				Match(RPAREN);
-				State = 378;
+				State = 432;
 				statement();
 				}
 				break;
 			case RETURN:
 				_localctx = new ReturnStmtContext(_localctx);
-				EnterOuterAlt(_localctx, 8);
+				EnterOuterAlt(_localctx, 9);
 				{
-				State = 380;
+				State = 434;
 				Match(RETURN);
-				State = 382;
+				State = 436;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
-				if (((((_la - 41)) & ~0x3f) == 0 && ((1L << (_la - 41)) & 13606489972767L) != 0)) {
+				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730498736132L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
 					{
-					State = 381;
+					State = 435;
 					expression();
 					}
 				}
 
-				State = 384;
+				State = 438;
 				Match(SEMI);
 				}
 				break;
@@ -2512,21 +2823,22 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public CompoundStatementContext compoundStatement() {
 		CompoundStatementContext _localctx = new CompoundStatementContext(Context, State);
-		EnterRule(_localctx, 60, RULE_compoundStatement);
+		EnterRule(_localctx, 68, RULE_compoundStatement);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 387;
+			State = 441;
 			Match(LBRACE);
-			State = 392;
+			State = 446;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 54113549844217058L) != 0) || ((((_la - 66)) & ~0x3f) == 0 && ((1L << (_la - 66)) & 405777L) != 0)) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108227099688434118L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405781L) != 0)) {
 				{
-				State = 390;
+				State = 444;
 				ErrorHandler.Sync(this);
 				switch (TokenStream.LA(1)) {
+				case STRING:
 				case STRUCT:
 				case CBUFFER:
 				case TYPEDEF:
@@ -2563,6 +2875,7 @@ public partial class HlslParser : Parser {
 				case INC:
 				case DEC:
 				case LPAREN:
+				case LBRACK:
 				case LBRACE:
 				case SEMI:
 				case PLUS:
@@ -2570,13 +2883,13 @@ public partial class HlslParser : Parser {
 				case BANG:
 				case TILDE:
 					{
-					State = 388;
+					State = 442;
 					statement();
 					}
 					break;
 				case PP:
 					{
-					State = 389;
+					State = 443;
 					ppLine();
 					}
 					break;
@@ -2584,11 +2897,11 @@ public partial class HlslParser : Parser {
 					throw new NoViableAltException(this);
 				}
 				}
-				State = 394;
+				State = 448;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
-			State = 395;
+			State = 449;
 			Match(RBRACE);
 			}
 		}
@@ -2630,58 +2943,58 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public SimpleStatementContext simpleStatement() {
 		SimpleStatementContext _localctx = new SimpleStatementContext(Context, State);
-		EnterRule(_localctx, 62, RULE_simpleStatement);
+		EnterRule(_localctx, 70, RULE_simpleStatement);
 		try {
-			State = 408;
+			State = 462;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,40,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,46,Context) ) {
 			case 1:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 397;
+				State = 451;
 				declaration();
 				}
 				break;
 			case 2:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 398;
+				State = 452;
 				expression();
-				State = 399;
+				State = 453;
 				Match(SEMI);
 				}
 				break;
 			case 3:
 				EnterOuterAlt(_localctx, 3);
 				{
-				State = 401;
+				State = 455;
 				Match(DISCARD);
-				State = 402;
+				State = 456;
 				Match(SEMI);
 				}
 				break;
 			case 4:
 				EnterOuterAlt(_localctx, 4);
 				{
-				State = 403;
+				State = 457;
 				Match(BREAK);
-				State = 404;
+				State = 458;
 				Match(SEMI);
 				}
 				break;
 			case 5:
 				EnterOuterAlt(_localctx, 5);
 				{
-				State = 405;
+				State = 459;
 				Match(CONTINUE);
-				State = 406;
+				State = 460;
 				Match(SEMI);
 				}
 				break;
 			case 6:
 				EnterOuterAlt(_localctx, 6);
 				{
-				State = 407;
+				State = 461;
 				Match(SEMI);
 				}
 				break;
@@ -2722,20 +3035,20 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public SelectionRestContext selectionRest() {
 		SelectionRestContext _localctx = new SelectionRestContext(Context, State);
-		EnterRule(_localctx, 64, RULE_selectionRest);
+		EnterRule(_localctx, 72, RULE_selectionRest);
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 410;
+			State = 464;
 			statement();
-			State = 413;
+			State = 467;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,41,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,47,Context) ) {
 			case 1:
 				{
-				State = 411;
+				State = 465;
 				Match(ELSE);
-				State = 412;
+				State = 466;
 				statement();
 				}
 				break;
@@ -2788,26 +3101,27 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public SwitchBodyContext switchBody() {
 		SwitchBodyContext _localctx = new SwitchBodyContext(Context, State);
-		EnterRule(_localctx, 66, RULE_switchBody);
+		EnterRule(_localctx, 74, RULE_switchBody);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 420;
+			State = 474;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 54113562729118946L) != 0) || ((((_la - 66)) & ~0x3f) == 0 && ((1L << (_la - 66)) & 405777L) != 0)) {
+			while ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108227125458237894L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405781L) != 0)) {
 				{
-				State = 418;
+				State = 472;
 				ErrorHandler.Sync(this);
 				switch (TokenStream.LA(1)) {
 				case CASE:
 				case DEFAULT:
 					{
-					State = 415;
+					State = 469;
 					caseLabel();
 					}
 					break;
+				case STRING:
 				case STRUCT:
 				case CBUFFER:
 				case TYPEDEF:
@@ -2844,6 +3158,7 @@ public partial class HlslParser : Parser {
 				case INC:
 				case DEC:
 				case LPAREN:
+				case LBRACK:
 				case LBRACE:
 				case SEMI:
 				case PLUS:
@@ -2851,13 +3166,13 @@ public partial class HlslParser : Parser {
 				case BANG:
 				case TILDE:
 					{
-					State = 416;
+					State = 470;
 					statement();
 					}
 					break;
 				case PP:
 					{
-					State = 417;
+					State = 471;
 					ppLine();
 					}
 					break;
@@ -2865,7 +3180,7 @@ public partial class HlslParser : Parser {
 					throw new NoViableAltException(this);
 				}
 				}
-				State = 422;
+				State = 476;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -2905,28 +3220,28 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public CaseLabelContext caseLabel() {
 		CaseLabelContext _localctx = new CaseLabelContext(Context, State);
-		EnterRule(_localctx, 68, RULE_caseLabel);
+		EnterRule(_localctx, 76, RULE_caseLabel);
 		try {
-			State = 429;
+			State = 483;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
 			case CASE:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 423;
+				State = 477;
 				Match(CASE);
-				State = 424;
+				State = 478;
 				expression();
-				State = 425;
+				State = 479;
 				Match(COLON);
 				}
 				break;
 			case DEFAULT:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 427;
+				State = 481;
 				Match(DEFAULT);
-				State = 428;
+				State = 482;
 				Match(COLON);
 				}
 				break;
@@ -2969,33 +3284,33 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ForInitContext forInit() {
 		ForInitContext _localctx = new ForInitContext(Context, State);
-		EnterRule(_localctx, 70, RULE_forInit);
+		EnterRule(_localctx, 78, RULE_forInit);
 		int _la;
 		try {
-			State = 436;
+			State = 490;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,46,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,52,Context) ) {
 			case 1:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 431;
+				State = 485;
 				declaration();
 				}
 				break;
 			case 2:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 433;
+				State = 487;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
-				if (((((_la - 41)) & ~0x3f) == 0 && ((1L << (_la - 41)) & 13606489972767L) != 0)) {
+				if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730498736132L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
 					{
-					State = 432;
+					State = 486;
 					expression();
 					}
 				}
 
-				State = 435;
+				State = 489;
 				Match(SEMI);
 				}
 				break;
@@ -3040,28 +3355,28 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ConditionContext condition() {
 		ConditionContext _localctx = new ConditionContext(Context, State);
-		EnterRule(_localctx, 72, RULE_condition);
+		EnterRule(_localctx, 80, RULE_condition);
 		try {
-			State = 444;
+			State = 498;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,47,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,53,Context) ) {
 			case 1:
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 438;
+				State = 492;
 				expression();
 				}
 				break;
 			case 2:
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 439;
+				State = 493;
 				fullySpecifiedType();
-				State = 440;
+				State = 494;
 				Match(IDENT);
-				State = 441;
+				State = 495;
 				Match(ASSIGN);
-				State = 442;
+				State = 496;
 				initializer();
 				}
 				break;
@@ -3105,30 +3420,30 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ExpressionContext expression() {
 		ExpressionContext _localctx = new ExpressionContext(Context, State);
-		EnterRule(_localctx, 74, RULE_expression);
+		EnterRule(_localctx, 82, RULE_expression);
 		try {
 			int _alt;
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 446;
+			State = 500;
 			assignmentExpression();
-			State = 451;
+			State = 505;
 			ErrorHandler.Sync(this);
-			_alt = Interpreter.AdaptivePredict(TokenStream,48,Context);
+			_alt = Interpreter.AdaptivePredict(TokenStream,54,Context);
 			while ( _alt!=2 && _alt!=global::Antlr4.Runtime.Atn.ATN.INVALID_ALT_NUMBER ) {
 				if ( _alt==1 ) {
 					{
 					{
-					State = 447;
+					State = 501;
 					Match(COMMA);
-					State = 448;
+					State = 502;
 					assignmentExpression();
 					}
 					} 
 				}
-				State = 453;
+				State = 507;
 				ErrorHandler.Sync(this);
-				_alt = Interpreter.AdaptivePredict(TokenStream,48,Context);
+				_alt = Interpreter.AdaptivePredict(TokenStream,54,Context);
 			}
 			}
 		}
@@ -3347,16 +3662,16 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public AssignmentExpressionContext assignmentExpression() {
 		AssignmentExpressionContext _localctx = new AssignmentExpressionContext(Context, State);
-		EnterRule(_localctx, 76, RULE_assignmentExpression);
+		EnterRule(_localctx, 84, RULE_assignmentExpression);
 		try {
-			State = 499;
+			State = 553;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,49,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,55,Context) ) {
 			case 1:
 				_localctx = new CondExprContext(_localctx);
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 454;
+				State = 508;
 				conditionalExpression();
 				}
 				break;
@@ -3364,11 +3679,11 @@ public partial class HlslParser : Parser {
 				_localctx = new AssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 455;
+				State = 509;
 				unaryExpression();
-				State = 456;
+				State = 510;
 				Match(ASSIGN);
-				State = 457;
+				State = 511;
 				assignmentExpression();
 				}
 				break;
@@ -3376,11 +3691,11 @@ public partial class HlslParser : Parser {
 				_localctx = new AddAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 3);
 				{
-				State = 459;
+				State = 513;
 				unaryExpression();
-				State = 460;
+				State = 514;
 				Match(ADD_ASSIGN);
-				State = 461;
+				State = 515;
 				assignmentExpression();
 				}
 				break;
@@ -3388,11 +3703,11 @@ public partial class HlslParser : Parser {
 				_localctx = new SubAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 4);
 				{
-				State = 463;
+				State = 517;
 				unaryExpression();
-				State = 464;
+				State = 518;
 				Match(SUB_ASSIGN);
-				State = 465;
+				State = 519;
 				assignmentExpression();
 				}
 				break;
@@ -3400,11 +3715,11 @@ public partial class HlslParser : Parser {
 				_localctx = new MulAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 5);
 				{
-				State = 467;
+				State = 521;
 				unaryExpression();
-				State = 468;
+				State = 522;
 				Match(MUL_ASSIGN);
-				State = 469;
+				State = 523;
 				assignmentExpression();
 				}
 				break;
@@ -3412,11 +3727,11 @@ public partial class HlslParser : Parser {
 				_localctx = new DivAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 6);
 				{
-				State = 471;
+				State = 525;
 				unaryExpression();
-				State = 472;
+				State = 526;
 				Match(DIV_ASSIGN);
-				State = 473;
+				State = 527;
 				assignmentExpression();
 				}
 				break;
@@ -3424,11 +3739,11 @@ public partial class HlslParser : Parser {
 				_localctx = new ModAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 7);
 				{
-				State = 475;
+				State = 529;
 				unaryExpression();
-				State = 476;
+				State = 530;
 				Match(MOD_ASSIGN);
-				State = 477;
+				State = 531;
 				assignmentExpression();
 				}
 				break;
@@ -3436,11 +3751,11 @@ public partial class HlslParser : Parser {
 				_localctx = new LeftAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 8);
 				{
-				State = 479;
+				State = 533;
 				unaryExpression();
-				State = 480;
+				State = 534;
 				Match(LEFT_ASSIGN);
-				State = 481;
+				State = 535;
 				assignmentExpression();
 				}
 				break;
@@ -3448,11 +3763,11 @@ public partial class HlslParser : Parser {
 				_localctx = new RightAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 9);
 				{
-				State = 483;
+				State = 537;
 				unaryExpression();
-				State = 484;
+				State = 538;
 				Match(RIGHT_ASSIGN);
-				State = 485;
+				State = 539;
 				assignmentExpression();
 				}
 				break;
@@ -3460,11 +3775,11 @@ public partial class HlslParser : Parser {
 				_localctx = new AndAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 10);
 				{
-				State = 487;
+				State = 541;
 				unaryExpression();
-				State = 488;
+				State = 542;
 				Match(AND_ASSIGN);
-				State = 489;
+				State = 543;
 				assignmentExpression();
 				}
 				break;
@@ -3472,11 +3787,11 @@ public partial class HlslParser : Parser {
 				_localctx = new XorAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 11);
 				{
-				State = 491;
+				State = 545;
 				unaryExpression();
-				State = 492;
+				State = 546;
 				Match(XOR_ASSIGN);
-				State = 493;
+				State = 547;
 				assignmentExpression();
 				}
 				break;
@@ -3484,11 +3799,11 @@ public partial class HlslParser : Parser {
 				_localctx = new OrAssignExprContext(_localctx);
 				EnterOuterAlt(_localctx, 12);
 				{
-				State = 495;
+				State = 549;
 				unaryExpression();
-				State = 496;
+				State = 550;
 				Match(OR_ASSIGN);
-				State = 497;
+				State = 551;
 				assignmentExpression();
 				}
 				break;
@@ -3533,25 +3848,25 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ConditionalExpressionContext conditionalExpression() {
 		ConditionalExpressionContext _localctx = new ConditionalExpressionContext(Context, State);
-		EnterRule(_localctx, 78, RULE_conditionalExpression);
+		EnterRule(_localctx, 86, RULE_conditionalExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 501;
+			State = 555;
 			logicalOrExpression();
-			State = 507;
+			State = 561;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			if (_la==QUESTION) {
 				{
-				State = 502;
+				State = 556;
 				Match(QUESTION);
-				State = 503;
+				State = 557;
 				expression();
-				State = 504;
+				State = 558;
 				Match(COLON);
-				State = 505;
+				State = 559;
 				assignmentExpression();
 				}
 			}
@@ -3596,26 +3911,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public LogicalOrExpressionContext logicalOrExpression() {
 		LogicalOrExpressionContext _localctx = new LogicalOrExpressionContext(Context, State);
-		EnterRule(_localctx, 80, RULE_logicalOrExpression);
+		EnterRule(_localctx, 88, RULE_logicalOrExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 509;
+			State = 563;
 			logicalAndExpression();
-			State = 514;
+			State = 568;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==OR_OP) {
 				{
 				{
-				State = 510;
+				State = 564;
 				Match(OR_OP);
-				State = 511;
+				State = 565;
 				logicalAndExpression();
 				}
 				}
-				State = 516;
+				State = 570;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -3659,26 +3974,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public LogicalAndExpressionContext logicalAndExpression() {
 		LogicalAndExpressionContext _localctx = new LogicalAndExpressionContext(Context, State);
-		EnterRule(_localctx, 82, RULE_logicalAndExpression);
+		EnterRule(_localctx, 90, RULE_logicalAndExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 517;
+			State = 571;
 			inclusiveOrExpression();
-			State = 522;
+			State = 576;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==AND_OP) {
 				{
 				{
-				State = 518;
+				State = 572;
 				Match(AND_OP);
-				State = 519;
+				State = 573;
 				inclusiveOrExpression();
 				}
 				}
-				State = 524;
+				State = 578;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -3722,26 +4037,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public InclusiveOrExpressionContext inclusiveOrExpression() {
 		InclusiveOrExpressionContext _localctx = new InclusiveOrExpressionContext(Context, State);
-		EnterRule(_localctx, 84, RULE_inclusiveOrExpression);
+		EnterRule(_localctx, 92, RULE_inclusiveOrExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 525;
+			State = 579;
 			exclusiveOrExpression();
-			State = 530;
+			State = 584;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==PIPE) {
 				{
 				{
-				State = 526;
+				State = 580;
 				Match(PIPE);
-				State = 527;
+				State = 581;
 				exclusiveOrExpression();
 				}
 				}
-				State = 532;
+				State = 586;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -3785,26 +4100,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ExclusiveOrExpressionContext exclusiveOrExpression() {
 		ExclusiveOrExpressionContext _localctx = new ExclusiveOrExpressionContext(Context, State);
-		EnterRule(_localctx, 86, RULE_exclusiveOrExpression);
+		EnterRule(_localctx, 94, RULE_exclusiveOrExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 533;
+			State = 587;
 			andExpression();
-			State = 538;
+			State = 592;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==CARET) {
 				{
 				{
-				State = 534;
+				State = 588;
 				Match(CARET);
-				State = 535;
+				State = 589;
 				andExpression();
 				}
 				}
-				State = 540;
+				State = 594;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -3848,26 +4163,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public AndExpressionContext andExpression() {
 		AndExpressionContext _localctx = new AndExpressionContext(Context, State);
-		EnterRule(_localctx, 88, RULE_andExpression);
+		EnterRule(_localctx, 96, RULE_andExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 541;
+			State = 595;
 			equalityExpression();
-			State = 546;
+			State = 600;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==AMPERSAND) {
 				{
 				{
-				State = 542;
+				State = 596;
 				Match(AMPERSAND);
-				State = 543;
+				State = 597;
 				equalityExpression();
 				}
 				}
-				State = 548;
+				State = 602;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -3915,20 +4230,20 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public EqualityExpressionContext equalityExpression() {
 		EqualityExpressionContext _localctx = new EqualityExpressionContext(Context, State);
-		EnterRule(_localctx, 90, RULE_equalityExpression);
+		EnterRule(_localctx, 98, RULE_equalityExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 549;
+			State = 603;
 			relationalExpression();
-			State = 554;
+			State = 608;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==EQEQ || _la==NEQ) {
 				{
 				{
-				State = 550;
+				State = 604;
 				_la = TokenStream.LA(1);
 				if ( !(_la==EQEQ || _la==NEQ) ) {
 				ErrorHandler.RecoverInline(this);
@@ -3937,11 +4252,11 @@ public partial class HlslParser : Parser {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 551;
+				State = 605;
 				relationalExpression();
 				}
 				}
-				State = 556;
+				State = 610;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -3997,33 +4312,33 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public RelationalExpressionContext relationalExpression() {
 		RelationalExpressionContext _localctx = new RelationalExpressionContext(Context, State);
-		EnterRule(_localctx, 92, RULE_relationalExpression);
+		EnterRule(_localctx, 100, RULE_relationalExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 557;
+			State = 611;
 			shiftExpression();
-			State = 562;
+			State = 616;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while (((((_la - 50)) & ~0x3f) == 0 && ((1L << (_la - 50)) & 824633720835L) != 0)) {
+			while (((((_la - 51)) & ~0x3f) == 0 && ((1L << (_la - 51)) & 824633720835L) != 0)) {
 				{
 				{
-				State = 558;
+				State = 612;
 				_la = TokenStream.LA(1);
-				if ( !(((((_la - 50)) & ~0x3f) == 0 && ((1L << (_la - 50)) & 824633720835L) != 0)) ) {
+				if ( !(((((_la - 51)) & ~0x3f) == 0 && ((1L << (_la - 51)) & 824633720835L) != 0)) ) {
 				ErrorHandler.RecoverInline(this);
 				}
 				else {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 559;
+				State = 613;
 				shiftExpression();
 				}
 				}
-				State = 564;
+				State = 618;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -4071,20 +4386,20 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ShiftExpressionContext shiftExpression() {
 		ShiftExpressionContext _localctx = new ShiftExpressionContext(Context, State);
-		EnterRule(_localctx, 94, RULE_shiftExpression);
+		EnterRule(_localctx, 102, RULE_shiftExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 565;
+			State = 619;
 			additiveExpression();
-			State = 570;
+			State = 624;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==LSHIFT || _la==RSHIFT) {
 				{
 				{
-				State = 566;
+				State = 620;
 				_la = TokenStream.LA(1);
 				if ( !(_la==LSHIFT || _la==RSHIFT) ) {
 				ErrorHandler.RecoverInline(this);
@@ -4093,11 +4408,11 @@ public partial class HlslParser : Parser {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 567;
+				State = 621;
 				additiveExpression();
 				}
 				}
-				State = 572;
+				State = 626;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -4145,20 +4460,20 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public AdditiveExpressionContext additiveExpression() {
 		AdditiveExpressionContext _localctx = new AdditiveExpressionContext(Context, State);
-		EnterRule(_localctx, 96, RULE_additiveExpression);
+		EnterRule(_localctx, 104, RULE_additiveExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 573;
+			State = 627;
 			multiplicativeExpression();
-			State = 578;
+			State = 632;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==PLUS || _la==MINUS) {
 				{
 				{
-				State = 574;
+				State = 628;
 				_la = TokenStream.LA(1);
 				if ( !(_la==PLUS || _la==MINUS) ) {
 				ErrorHandler.RecoverInline(this);
@@ -4167,11 +4482,11 @@ public partial class HlslParser : Parser {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 575;
+				State = 629;
 				multiplicativeExpression();
 				}
 				}
-				State = 580;
+				State = 634;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -4223,33 +4538,33 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public MultiplicativeExpressionContext multiplicativeExpression() {
 		MultiplicativeExpressionContext _localctx = new MultiplicativeExpressionContext(Context, State);
-		EnterRule(_localctx, 98, RULE_multiplicativeExpression);
+		EnterRule(_localctx, 106, RULE_multiplicativeExpression);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 581;
+			State = 635;
 			unaryExpression();
-			State = 586;
+			State = 640;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
-			while (((((_la - 80)) & ~0x3f) == 0 && ((1L << (_la - 80)) & 7L) != 0)) {
+			while (((((_la - 81)) & ~0x3f) == 0 && ((1L << (_la - 81)) & 7L) != 0)) {
 				{
 				{
-				State = 582;
+				State = 636;
 				_la = TokenStream.LA(1);
-				if ( !(((((_la - 80)) & ~0x3f) == 0 && ((1L << (_la - 80)) & 7L) != 0)) ) {
+				if ( !(((((_la - 81)) & ~0x3f) == 0 && ((1L << (_la - 81)) & 7L) != 0)) ) {
 				ErrorHandler.RecoverInline(this);
 				}
 				else {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 583;
+				State = 637;
 				unaryExpression();
 				}
 				}
-				State = 588;
+				State = 642;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -4341,23 +4656,23 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public UnaryExpressionContext unaryExpression() {
 		UnaryExpressionContext _localctx = new UnaryExpressionContext(Context, State);
-		EnterRule(_localctx, 100, RULE_unaryExpression);
+		EnterRule(_localctx, 108, RULE_unaryExpression);
 		int _la;
 		try {
-			State = 599;
+			State = 653;
 			ErrorHandler.Sync(this);
-			switch ( Interpreter.AdaptivePredict(TokenStream,61,Context) ) {
+			switch ( Interpreter.AdaptivePredict(TokenStream,67,Context) ) {
 			case 1:
 				_localctx = new CastExprContext(_localctx);
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 589;
+				State = 643;
 				Match(LPAREN);
-				State = 590;
+				State = 644;
 				typeSpecifier();
-				State = 591;
+				State = 645;
 				Match(RPAREN);
-				State = 592;
+				State = 646;
 				unaryExpression();
 				}
 				break;
@@ -4365,7 +4680,7 @@ public partial class HlslParser : Parser {
 				_localctx = new PostfixExprContext(_localctx);
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 594;
+				State = 648;
 				postfixExpression(0);
 				}
 				break;
@@ -4373,7 +4688,7 @@ public partial class HlslParser : Parser {
 				_localctx = new PrefixIncExprContext(_localctx);
 				EnterOuterAlt(_localctx, 3);
 				{
-				State = 595;
+				State = 649;
 				_la = TokenStream.LA(1);
 				if ( !(_la==INC || _la==DEC) ) {
 				ErrorHandler.RecoverInline(this);
@@ -4382,7 +4697,7 @@ public partial class HlslParser : Parser {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 596;
+				State = 650;
 				unaryExpression();
 				}
 				break;
@@ -4390,16 +4705,16 @@ public partial class HlslParser : Parser {
 				_localctx = new UnaryOpExprContext(_localctx);
 				EnterOuterAlt(_localctx, 4);
 				{
-				State = 597;
+				State = 651;
 				_la = TokenStream.LA(1);
-				if ( !(((((_la - 78)) & ~0x3f) == 0 && ((1L << (_la - 78)) & 99L) != 0)) ) {
+				if ( !(((((_la - 79)) & ~0x3f) == 0 && ((1L << (_la - 79)) & 99L) != 0)) ) {
 				ErrorHandler.RecoverInline(this);
 				}
 				else {
 					ErrorHandler.ReportMatch(this);
 				    Consume();
 				}
-				State = 598;
+				State = 652;
 				unaryExpression();
 				}
 				break;
@@ -4513,8 +4828,8 @@ public partial class HlslParser : Parser {
 		int _parentState = State;
 		PostfixExpressionContext _localctx = new PostfixExpressionContext(Context, _parentState);
 		PostfixExpressionContext _prevctx = _localctx;
-		int _startState = 102;
-		EnterRecursionRule(_localctx, 102, RULE_postfixExpression, _p);
+		int _startState = 110;
+		EnterRecursionRule(_localctx, 110, RULE_postfixExpression, _p);
 		int _la;
 		try {
 			int _alt;
@@ -4525,33 +4840,33 @@ public partial class HlslParser : Parser {
 			Context = _localctx;
 			_prevctx = _localctx;
 
-			State = 602;
+			State = 656;
 			primaryExpression();
 			}
 			Context.Stop = TokenStream.LT(-1);
-			State = 622;
+			State = 676;
 			ErrorHandler.Sync(this);
-			_alt = Interpreter.AdaptivePredict(TokenStream,64,Context);
+			_alt = Interpreter.AdaptivePredict(TokenStream,70,Context);
 			while ( _alt!=2 && _alt!=global::Antlr4.Runtime.Atn.ATN.INVALID_ALT_NUMBER ) {
 				if ( _alt==1 ) {
 					if ( ParseListeners!=null )
 						TriggerExitRuleEvent();
 					_prevctx = _localctx;
 					{
-					State = 620;
+					State = 674;
 					ErrorHandler.Sync(this);
-					switch ( Interpreter.AdaptivePredict(TokenStream,63,Context) ) {
+					switch ( Interpreter.AdaptivePredict(TokenStream,69,Context) ) {
 					case 1:
 						{
 						_localctx = new IndexExprContext(new PostfixExpressionContext(_parentctx, _parentState));
 						PushNewRecursionContext(_localctx, _startState, RULE_postfixExpression);
-						State = 604;
+						State = 658;
 						if (!(Precpred(Context, 4))) throw new FailedPredicateException(this, "Precpred(Context, 4)");
-						State = 605;
+						State = 659;
 						Match(LBRACK);
-						State = 606;
+						State = 660;
 						expression();
-						State = 607;
+						State = 661;
 						Match(RBRACK);
 						}
 						break;
@@ -4559,11 +4874,11 @@ public partial class HlslParser : Parser {
 						{
 						_localctx = new FieldExprContext(new PostfixExpressionContext(_parentctx, _parentState));
 						PushNewRecursionContext(_localctx, _startState, RULE_postfixExpression);
-						State = 609;
+						State = 663;
 						if (!(Precpred(Context, 3))) throw new FailedPredicateException(this, "Precpred(Context, 3)");
-						State = 610;
+						State = 664;
 						Match(DOT);
-						State = 611;
+						State = 665;
 						Match(IDENT);
 						}
 						break;
@@ -4571,9 +4886,9 @@ public partial class HlslParser : Parser {
 						{
 						_localctx = new PostfixIncExprContext(new PostfixExpressionContext(_parentctx, _parentState));
 						PushNewRecursionContext(_localctx, _startState, RULE_postfixExpression);
-						State = 612;
+						State = 666;
 						if (!(Precpred(Context, 2))) throw new FailedPredicateException(this, "Precpred(Context, 2)");
-						State = 613;
+						State = 667;
 						_la = TokenStream.LA(1);
 						if ( !(_la==INC || _la==DEC) ) {
 						ErrorHandler.RecoverInline(this);
@@ -4588,30 +4903,30 @@ public partial class HlslParser : Parser {
 						{
 						_localctx = new CallExprContext(new PostfixExpressionContext(_parentctx, _parentState));
 						PushNewRecursionContext(_localctx, _startState, RULE_postfixExpression);
-						State = 614;
+						State = 668;
 						if (!(Precpred(Context, 1))) throw new FailedPredicateException(this, "Precpred(Context, 1)");
-						State = 615;
+						State = 669;
 						Match(LPAREN);
-						State = 617;
+						State = 671;
 						ErrorHandler.Sync(this);
 						_la = TokenStream.LA(1);
-						if (((((_la - 41)) & ~0x3f) == 0 && ((1L << (_la - 41)) & 13606489972767L) != 0)) {
+						if ((((_la) & ~0x3f) == 0 && ((1L << _la) & 108222730498736132L) != 0) || ((((_la - 67)) & ~0x3f) == 0 && ((1L << (_la - 67)) & 405505L) != 0)) {
 							{
-							State = 616;
+							State = 670;
 							argumentList();
 							}
 						}
 
-						State = 619;
+						State = 673;
 						Match(RPAREN);
 						}
 						break;
 					}
 					} 
 				}
-				State = 624;
+				State = 678;
 				ErrorHandler.Sync(this);
-				_alt = Interpreter.AdaptivePredict(TokenStream,64,Context);
+				_alt = Interpreter.AdaptivePredict(TokenStream,70,Context);
 			}
 			}
 		}
@@ -4653,26 +4968,26 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public ArgumentListContext argumentList() {
 		ArgumentListContext _localctx = new ArgumentListContext(Context, State);
-		EnterRule(_localctx, 104, RULE_argumentList);
+		EnterRule(_localctx, 112, RULE_argumentList);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 625;
+			State = 679;
 			assignmentExpression();
-			State = 630;
+			State = 684;
 			ErrorHandler.Sync(this);
 			_la = TokenStream.LA(1);
 			while (_la==COMMA) {
 				{
 				{
-				State = 626;
+				State = 680;
 				Match(COMMA);
-				State = 627;
+				State = 681;
 				assignmentExpression();
 				}
 				}
-				State = 632;
+				State = 686;
 				ErrorHandler.Sync(this);
 				_la = TokenStream.LA(1);
 			}
@@ -4741,19 +5056,20 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public PrimaryExpressionContext primaryExpression() {
 		PrimaryExpressionContext _localctx = new PrimaryExpressionContext(Context, State);
-		EnterRule(_localctx, 106, RULE_primaryExpression);
+		EnterRule(_localctx, 114, RULE_primaryExpression);
 		try {
-			State = 639;
+			State = 693;
 			ErrorHandler.Sync(this);
 			switch (TokenStream.LA(1)) {
 			case IDENT:
 				_localctx = new IdentifierExprContext(_localctx);
 				EnterOuterAlt(_localctx, 1);
 				{
-				State = 633;
+				State = 687;
 				Match(IDENT);
 				}
 				break;
+			case STRING:
 			case BOOLCONSTANT:
 			case FLOATCONSTANT:
 			case HEXCONSTANT:
@@ -4761,7 +5077,7 @@ public partial class HlslParser : Parser {
 				_localctx = new LiteralPrimaryContext(_localctx);
 				EnterOuterAlt(_localctx, 2);
 				{
-				State = 634;
+				State = 688;
 				literal();
 				}
 				break;
@@ -4769,11 +5085,11 @@ public partial class HlslParser : Parser {
 				_localctx = new ParenPrimaryContext(_localctx);
 				EnterOuterAlt(_localctx, 3);
 				{
-				State = 635;
+				State = 689;
 				Match(LPAREN);
-				State = 636;
+				State = 690;
 				expression();
-				State = 637;
+				State = 691;
 				Match(RPAREN);
 				}
 				break;
@@ -4797,6 +5113,7 @@ public partial class HlslParser : Parser {
 		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode HEXCONSTANT() { return GetToken(HlslParser.HEXCONSTANT, 0); }
 		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode FLOATCONSTANT() { return GetToken(HlslParser.FLOATCONSTANT, 0); }
 		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode BOOLCONSTANT() { return GetToken(HlslParser.BOOLCONSTANT, 0); }
+		[System.Diagnostics.DebuggerNonUserCode] public ITerminalNode STRING() { return GetToken(HlslParser.STRING, 0); }
 		public LiteralContext(ParserRuleContext parent, int invokingState)
 			: base(parent, invokingState)
 		{
@@ -4813,14 +5130,14 @@ public partial class HlslParser : Parser {
 	[RuleVersion(0)]
 	public LiteralContext literal() {
 		LiteralContext _localctx = new LiteralContext(Context, State);
-		EnterRule(_localctx, 108, RULE_literal);
+		EnterRule(_localctx, 116, RULE_literal);
 		int _la;
 		try {
 			EnterOuterAlt(_localctx, 1);
 			{
-			State = 641;
+			State = 695;
 			_la = TokenStream.LA(1);
-			if ( !((((_la) & ~0x3f) == 0 && ((1L << _la) & 32985348833280L) != 0)) ) {
+			if ( !((((_la) & ~0x3f) == 0 && ((1L << _la) & 65970697666564L) != 0)) ) {
 			ErrorHandler.RecoverInline(this);
 			}
 			else {
@@ -4842,7 +5159,7 @@ public partial class HlslParser : Parser {
 
 	public override bool Sempred(RuleContext _localctx, int ruleIndex, int predIndex) {
 		switch (ruleIndex) {
-		case 51: return postfixExpression_sempred((PostfixExpressionContext)_localctx, predIndex);
+		case 55: return postfixExpression_sempred((PostfixExpressionContext)_localctx, predIndex);
 		}
 		return true;
 	}
@@ -4857,224 +5174,242 @@ public partial class HlslParser : Parser {
 	}
 
 	private static int[] _serializedATN = {
-		4,1,89,644,2,0,7,0,2,1,7,1,2,2,7,2,2,3,7,3,2,4,7,4,2,5,7,5,2,6,7,6,2,7,
+		4,1,90,698,2,0,7,0,2,1,7,1,2,2,7,2,2,3,7,3,2,4,7,4,2,5,7,5,2,6,7,6,2,7,
 		7,7,2,8,7,8,2,9,7,9,2,10,7,10,2,11,7,11,2,12,7,12,2,13,7,13,2,14,7,14,
 		2,15,7,15,2,16,7,16,2,17,7,17,2,18,7,18,2,19,7,19,2,20,7,20,2,21,7,21,
 		2,22,7,22,2,23,7,23,2,24,7,24,2,25,7,25,2,26,7,26,2,27,7,27,2,28,7,28,
 		2,29,7,29,2,30,7,30,2,31,7,31,2,32,7,32,2,33,7,33,2,34,7,34,2,35,7,35,
 		2,36,7,36,2,37,7,37,2,38,7,38,2,39,7,39,2,40,7,40,2,41,7,41,2,42,7,42,
 		2,43,7,43,2,44,7,44,2,45,7,45,2,46,7,46,2,47,7,47,2,48,7,48,2,49,7,49,
-		2,50,7,50,2,51,7,51,2,52,7,52,2,53,7,53,2,54,7,54,1,0,5,0,112,8,0,10,0,
-		12,0,115,9,0,1,0,1,0,1,1,1,1,1,1,1,1,3,1,123,8,1,1,2,1,2,1,3,1,3,1,4,1,
-		4,1,4,1,4,1,4,5,4,134,8,4,10,4,12,4,137,9,4,1,4,1,4,3,4,141,8,4,1,5,1,
-		5,3,5,145,8,5,1,6,1,6,1,6,1,6,3,6,151,8,6,1,7,1,7,1,7,1,7,3,7,157,8,7,
-		1,7,1,7,1,7,1,7,3,7,163,8,7,1,8,1,8,1,8,5,8,168,8,8,10,8,12,8,171,9,8,
-		1,9,1,9,1,9,1,9,3,9,177,8,9,1,9,1,9,1,10,1,10,1,10,1,10,1,10,1,10,1,10,
-		1,11,1,11,1,11,5,11,191,8,11,10,11,12,11,194,9,11,1,12,1,12,1,12,1,12,
-		3,12,200,8,12,1,12,1,12,1,13,1,13,1,13,1,13,1,13,1,14,1,14,1,14,1,14,1,
-		15,5,15,214,8,15,10,15,12,15,217,9,15,1,15,1,15,1,16,1,16,1,17,1,17,1,
-		17,5,17,226,8,17,10,17,12,17,229,9,17,1,18,1,18,1,18,3,18,234,8,18,1,18,
-		5,18,237,8,18,10,18,12,18,240,9,18,1,18,1,18,3,18,244,8,18,1,18,1,18,3,
-		18,248,8,18,1,19,1,19,1,19,1,19,3,19,254,8,19,1,19,1,19,3,19,258,8,19,
-		1,20,1,20,1,20,5,20,263,8,20,10,20,12,20,266,9,20,1,21,1,21,1,21,1,21,
-		1,21,5,21,273,8,21,10,21,12,21,276,9,21,1,21,1,21,1,22,1,22,1,22,3,22,
-		283,8,22,1,22,3,22,286,8,22,1,23,1,23,1,23,1,23,1,23,1,24,1,24,1,25,1,
-		25,1,25,1,25,3,25,299,8,25,1,25,1,25,1,25,3,25,304,8,25,1,25,1,25,3,25,
-		308,8,25,1,26,1,26,1,26,5,26,313,8,26,10,26,12,26,316,9,26,1,27,5,27,319,
-		8,27,10,27,12,27,322,9,27,1,27,1,27,3,27,326,8,27,1,27,1,27,3,27,330,8,
-		27,1,27,1,27,3,27,334,8,27,1,28,1,28,1,29,1,29,1,29,1,29,1,29,1,29,1,29,
-		1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,
-		1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,1,29,3,29,
-		372,8,29,1,29,1,29,3,29,376,8,29,1,29,1,29,1,29,1,29,1,29,3,29,383,8,29,
-		1,29,3,29,386,8,29,1,30,1,30,1,30,5,30,391,8,30,10,30,12,30,394,9,30,1,
-		30,1,30,1,31,1,31,1,31,1,31,1,31,1,31,1,31,1,31,1,31,1,31,1,31,3,31,409,
-		8,31,1,32,1,32,1,32,3,32,414,8,32,1,33,1,33,1,33,5,33,419,8,33,10,33,12,
-		33,422,9,33,1,34,1,34,1,34,1,34,1,34,1,34,3,34,430,8,34,1,35,1,35,3,35,
-		434,8,35,1,35,3,35,437,8,35,1,36,1,36,1,36,1,36,1,36,1,36,3,36,445,8,36,
-		1,37,1,37,1,37,5,37,450,8,37,10,37,12,37,453,9,37,1,38,1,38,1,38,1,38,
-		1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,
-		1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,
-		1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,1,38,3,38,
-		500,8,38,1,39,1,39,1,39,1,39,1,39,1,39,3,39,508,8,39,1,40,1,40,1,40,5,
-		40,513,8,40,10,40,12,40,516,9,40,1,41,1,41,1,41,5,41,521,8,41,10,41,12,
-		41,524,9,41,1,42,1,42,1,42,5,42,529,8,42,10,42,12,42,532,9,42,1,43,1,43,
-		1,43,5,43,537,8,43,10,43,12,43,540,9,43,1,44,1,44,1,44,5,44,545,8,44,10,
-		44,12,44,548,9,44,1,45,1,45,1,45,5,45,553,8,45,10,45,12,45,556,9,45,1,
-		46,1,46,1,46,5,46,561,8,46,10,46,12,46,564,9,46,1,47,1,47,1,47,5,47,569,
-		8,47,10,47,12,47,572,9,47,1,48,1,48,1,48,5,48,577,8,48,10,48,12,48,580,
-		9,48,1,49,1,49,1,49,5,49,585,8,49,10,49,12,49,588,9,49,1,50,1,50,1,50,
-		1,50,1,50,1,50,1,50,1,50,1,50,1,50,3,50,600,8,50,1,51,1,51,1,51,1,51,1,
-		51,1,51,1,51,1,51,1,51,1,51,1,51,1,51,1,51,1,51,1,51,1,51,3,51,618,8,51,
-		1,51,5,51,621,8,51,10,51,12,51,624,9,51,1,52,1,52,1,52,5,52,629,8,52,10,
-		52,12,52,632,9,52,1,53,1,53,1,53,1,53,1,53,1,53,3,53,640,8,53,1,54,1,54,
-		1,54,0,1,102,55,0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,
-		40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72,74,76,78,80,82,84,86,
-		88,90,92,94,96,98,100,102,104,106,108,0,10,1,0,10,25,3,0,11,12,14,16,26,
-		28,1,0,48,49,2,0,50,51,88,89,1,0,52,53,1,0,78,79,1,0,80,82,1,0,54,55,2,
-		0,78,79,83,84,1,0,41,44,687,0,113,1,0,0,0,2,122,1,0,0,0,4,124,1,0,0,0,
-		6,126,1,0,0,0,8,128,1,0,0,0,10,144,1,0,0,0,12,150,1,0,0,0,14,152,1,0,0,
-		0,16,169,1,0,0,0,18,172,1,0,0,0,20,180,1,0,0,0,22,192,1,0,0,0,24,195,1,
-		0,0,0,26,203,1,0,0,0,28,208,1,0,0,0,30,215,1,0,0,0,32,220,1,0,0,0,34,222,
-		1,0,0,0,36,230,1,0,0,0,38,257,1,0,0,0,40,259,1,0,0,0,42,267,1,0,0,0,44,
-		285,1,0,0,0,46,287,1,0,0,0,48,292,1,0,0,0,50,294,1,0,0,0,52,309,1,0,0,
-		0,54,320,1,0,0,0,56,335,1,0,0,0,58,385,1,0,0,0,60,387,1,0,0,0,62,408,1,
-		0,0,0,64,410,1,0,0,0,66,420,1,0,0,0,68,429,1,0,0,0,70,436,1,0,0,0,72,444,
-		1,0,0,0,74,446,1,0,0,0,76,499,1,0,0,0,78,501,1,0,0,0,80,509,1,0,0,0,82,
-		517,1,0,0,0,84,525,1,0,0,0,86,533,1,0,0,0,88,541,1,0,0,0,90,549,1,0,0,
-		0,92,557,1,0,0,0,94,565,1,0,0,0,96,573,1,0,0,0,98,581,1,0,0,0,100,599,
-		1,0,0,0,102,601,1,0,0,0,104,625,1,0,0,0,106,639,1,0,0,0,108,641,1,0,0,
-		0,110,112,3,2,1,0,111,110,1,0,0,0,112,115,1,0,0,0,113,111,1,0,0,0,113,
-		114,1,0,0,0,114,116,1,0,0,0,115,113,1,0,0,0,116,117,5,0,0,1,117,1,1,0,
-		0,0,118,123,3,4,2,0,119,123,3,12,6,0,120,123,3,50,25,0,121,123,5,74,0,
-		0,122,118,1,0,0,0,122,119,1,0,0,0,122,120,1,0,0,0,122,121,1,0,0,0,123,
-		3,1,0,0,0,124,125,5,1,0,0,125,5,1,0,0,0,126,127,5,45,0,0,127,7,1,0,0,0,
-		128,140,3,6,3,0,129,130,5,88,0,0,130,135,3,10,5,0,131,132,5,73,0,0,132,
-		134,3,10,5,0,133,131,1,0,0,0,134,137,1,0,0,0,135,133,1,0,0,0,135,136,1,
-		0,0,0,136,138,1,0,0,0,137,135,1,0,0,0,138,139,5,89,0,0,139,141,1,0,0,0,
-		140,129,1,0,0,0,140,141,1,0,0,0,141,9,1,0,0,0,142,145,3,8,4,0,143,145,
-		5,44,0,0,144,142,1,0,0,0,144,143,1,0,0,0,145,11,1,0,0,0,146,151,3,14,7,
-		0,147,151,3,20,10,0,148,151,3,26,13,0,149,151,3,28,14,0,150,146,1,0,0,
-		0,150,147,1,0,0,0,150,148,1,0,0,0,150,149,1,0,0,0,151,13,1,0,0,0,152,153,
-		5,6,0,0,153,156,5,45,0,0,154,155,5,75,0,0,155,157,3,42,21,0,156,154,1,
-		0,0,0,156,157,1,0,0,0,157,158,1,0,0,0,158,159,5,70,0,0,159,160,3,16,8,
-		0,160,162,5,71,0,0,161,163,5,74,0,0,162,161,1,0,0,0,162,163,1,0,0,0,163,
-		15,1,0,0,0,164,168,3,18,9,0,165,168,3,4,2,0,166,168,5,74,0,0,167,164,1,
-		0,0,0,167,165,1,0,0,0,167,166,1,0,0,0,168,171,1,0,0,0,169,167,1,0,0,0,
-		169,170,1,0,0,0,170,17,1,0,0,0,171,169,1,0,0,0,172,173,3,30,15,0,173,176,
-		3,36,18,0,174,175,5,75,0,0,175,177,3,46,23,0,176,174,1,0,0,0,176,177,1,
-		0,0,0,177,178,1,0,0,0,178,179,5,74,0,0,179,19,1,0,0,0,180,181,5,5,0,0,
-		181,182,5,45,0,0,182,183,5,70,0,0,183,184,3,22,11,0,184,185,5,71,0,0,185,
-		186,5,74,0,0,186,21,1,0,0,0,187,191,3,24,12,0,188,191,3,4,2,0,189,191,
-		5,74,0,0,190,187,1,0,0,0,190,188,1,0,0,0,190,189,1,0,0,0,191,194,1,0,0,
-		0,192,190,1,0,0,0,192,193,1,0,0,0,193,23,1,0,0,0,194,192,1,0,0,0,195,196,
-		3,30,15,0,196,199,3,36,18,0,197,198,5,75,0,0,198,200,3,48,24,0,199,197,
-		1,0,0,0,199,200,1,0,0,0,200,201,1,0,0,0,201,202,5,74,0,0,202,25,1,0,0,
-		0,203,204,5,7,0,0,204,205,3,8,4,0,205,206,5,45,0,0,206,207,5,74,0,0,207,
-		27,1,0,0,0,208,209,3,30,15,0,209,210,3,34,17,0,210,211,5,74,0,0,211,29,
-		1,0,0,0,212,214,3,32,16,0,213,212,1,0,0,0,214,217,1,0,0,0,215,213,1,0,
-		0,0,215,216,1,0,0,0,216,218,1,0,0,0,217,215,1,0,0,0,218,219,3,8,4,0,219,
-		31,1,0,0,0,220,221,7,0,0,0,221,33,1,0,0,0,222,227,3,36,18,0,223,224,5,
-		73,0,0,224,226,3,36,18,0,225,223,1,0,0,0,226,229,1,0,0,0,227,225,1,0,0,
-		0,227,228,1,0,0,0,228,35,1,0,0,0,229,227,1,0,0,0,230,238,5,45,0,0,231,
-		233,5,68,0,0,232,234,3,74,37,0,233,232,1,0,0,0,233,234,1,0,0,0,234,235,
-		1,0,0,0,235,237,5,69,0,0,236,231,1,0,0,0,237,240,1,0,0,0,238,236,1,0,0,
-		0,238,239,1,0,0,0,239,243,1,0,0,0,240,238,1,0,0,0,241,242,5,75,0,0,242,
-		244,3,42,21,0,243,241,1,0,0,0,243,244,1,0,0,0,244,247,1,0,0,0,245,246,
-		5,77,0,0,246,248,3,38,19,0,247,245,1,0,0,0,247,248,1,0,0,0,248,37,1,0,
-		0,0,249,258,3,76,38,0,250,251,5,70,0,0,251,253,3,40,20,0,252,254,5,73,
-		0,0,253,252,1,0,0,0,253,254,1,0,0,0,254,255,1,0,0,0,255,256,5,71,0,0,256,
-		258,1,0,0,0,257,249,1,0,0,0,257,250,1,0,0,0,258,39,1,0,0,0,259,264,3,38,
-		19,0,260,261,5,73,0,0,261,263,3,38,19,0,262,260,1,0,0,0,263,266,1,0,0,
-		0,264,262,1,0,0,0,264,265,1,0,0,0,265,41,1,0,0,0,266,264,1,0,0,0,267,268,
-		5,8,0,0,268,269,5,66,0,0,269,274,3,44,22,0,270,271,5,73,0,0,271,273,3,
-		44,22,0,272,270,1,0,0,0,273,276,1,0,0,0,274,272,1,0,0,0,274,275,1,0,0,
-		0,275,277,1,0,0,0,276,274,1,0,0,0,277,278,5,67,0,0,278,43,1,0,0,0,279,
-		282,5,45,0,0,280,281,5,77,0,0,281,283,3,74,37,0,282,280,1,0,0,0,282,283,
-		1,0,0,0,283,286,1,0,0,0,284,286,3,74,37,0,285,279,1,0,0,0,285,284,1,0,
-		0,0,286,45,1,0,0,0,287,288,5,9,0,0,288,289,5,66,0,0,289,290,3,74,37,0,
-		290,291,5,67,0,0,291,47,1,0,0,0,292,293,5,45,0,0,293,49,1,0,0,0,294,295,
-		3,30,15,0,295,296,5,45,0,0,296,298,5,66,0,0,297,299,3,52,26,0,298,297,
-		1,0,0,0,298,299,1,0,0,0,299,300,1,0,0,0,300,303,5,67,0,0,301,302,5,75,
-		0,0,302,304,3,48,24,0,303,301,1,0,0,0,303,304,1,0,0,0,304,307,1,0,0,0,
-		305,308,5,74,0,0,306,308,3,60,30,0,307,305,1,0,0,0,307,306,1,0,0,0,308,
-		51,1,0,0,0,309,314,3,54,27,0,310,311,5,73,0,0,311,313,3,54,27,0,312,310,
-		1,0,0,0,313,316,1,0,0,0,314,312,1,0,0,0,314,315,1,0,0,0,315,53,1,0,0,0,
-		316,314,1,0,0,0,317,319,3,56,28,0,318,317,1,0,0,0,319,322,1,0,0,0,320,
-		318,1,0,0,0,320,321,1,0,0,0,321,323,1,0,0,0,322,320,1,0,0,0,323,325,3,
-		8,4,0,324,326,5,45,0,0,325,324,1,0,0,0,325,326,1,0,0,0,326,329,1,0,0,0,
-		327,328,5,75,0,0,328,330,3,48,24,0,329,327,1,0,0,0,329,330,1,0,0,0,330,
-		333,1,0,0,0,331,332,5,77,0,0,332,334,3,38,19,0,333,331,1,0,0,0,333,334,
-		1,0,0,0,334,55,1,0,0,0,335,336,7,1,0,0,336,57,1,0,0,0,337,386,3,60,30,
-		0,338,386,3,62,31,0,339,340,5,29,0,0,340,341,5,66,0,0,341,342,3,74,37,
-		0,342,343,5,67,0,0,343,344,3,64,32,0,344,386,1,0,0,0,345,346,5,31,0,0,
-		346,347,5,66,0,0,347,348,3,74,37,0,348,349,5,67,0,0,349,350,5,70,0,0,350,
-		351,3,66,33,0,351,352,5,71,0,0,352,386,1,0,0,0,353,354,5,34,0,0,354,355,
-		5,66,0,0,355,356,3,72,36,0,356,357,5,67,0,0,357,358,3,58,29,0,358,386,
-		1,0,0,0,359,360,5,35,0,0,360,361,3,58,29,0,361,362,5,34,0,0,362,363,5,
-		66,0,0,363,364,3,74,37,0,364,365,5,67,0,0,365,366,5,74,0,0,366,386,1,0,
-		0,0,367,368,5,36,0,0,368,369,5,66,0,0,369,371,3,70,35,0,370,372,3,72,36,
-		0,371,370,1,0,0,0,371,372,1,0,0,0,372,373,1,0,0,0,373,375,5,74,0,0,374,
-		376,3,74,37,0,375,374,1,0,0,0,375,376,1,0,0,0,376,377,1,0,0,0,377,378,
-		5,67,0,0,378,379,3,58,29,0,379,386,1,0,0,0,380,382,5,37,0,0,381,383,3,
-		74,37,0,382,381,1,0,0,0,382,383,1,0,0,0,383,384,1,0,0,0,384,386,5,74,0,
-		0,385,337,1,0,0,0,385,338,1,0,0,0,385,339,1,0,0,0,385,345,1,0,0,0,385,
-		353,1,0,0,0,385,359,1,0,0,0,385,367,1,0,0,0,385,380,1,0,0,0,386,59,1,0,
-		0,0,387,392,5,70,0,0,388,391,3,58,29,0,389,391,3,4,2,0,390,388,1,0,0,0,
-		390,389,1,0,0,0,391,394,1,0,0,0,392,390,1,0,0,0,392,393,1,0,0,0,393,395,
-		1,0,0,0,394,392,1,0,0,0,395,396,5,71,0,0,396,61,1,0,0,0,397,409,3,12,6,
-		0,398,399,3,74,37,0,399,400,5,74,0,0,400,409,1,0,0,0,401,402,5,40,0,0,
-		402,409,5,74,0,0,403,404,5,38,0,0,404,409,5,74,0,0,405,406,5,39,0,0,406,
-		409,5,74,0,0,407,409,5,74,0,0,408,397,1,0,0,0,408,398,1,0,0,0,408,401,
-		1,0,0,0,408,403,1,0,0,0,408,405,1,0,0,0,408,407,1,0,0,0,409,63,1,0,0,0,
-		410,413,3,58,29,0,411,412,5,30,0,0,412,414,3,58,29,0,413,411,1,0,0,0,413,
-		414,1,0,0,0,414,65,1,0,0,0,415,419,3,68,34,0,416,419,3,58,29,0,417,419,
-		3,4,2,0,418,415,1,0,0,0,418,416,1,0,0,0,418,417,1,0,0,0,419,422,1,0,0,
-		0,420,418,1,0,0,0,420,421,1,0,0,0,421,67,1,0,0,0,422,420,1,0,0,0,423,424,
-		5,32,0,0,424,425,3,74,37,0,425,426,5,75,0,0,426,430,1,0,0,0,427,428,5,
-		33,0,0,428,430,5,75,0,0,429,423,1,0,0,0,429,427,1,0,0,0,430,69,1,0,0,0,
-		431,437,3,12,6,0,432,434,3,74,37,0,433,432,1,0,0,0,433,434,1,0,0,0,434,
-		435,1,0,0,0,435,437,5,74,0,0,436,431,1,0,0,0,436,433,1,0,0,0,437,71,1,
-		0,0,0,438,445,3,74,37,0,439,440,3,30,15,0,440,441,5,45,0,0,441,442,5,77,
-		0,0,442,443,3,38,19,0,443,445,1,0,0,0,444,438,1,0,0,0,444,439,1,0,0,0,
-		445,73,1,0,0,0,446,451,3,76,38,0,447,448,5,73,0,0,448,450,3,76,38,0,449,
-		447,1,0,0,0,450,453,1,0,0,0,451,449,1,0,0,0,451,452,1,0,0,0,452,75,1,0,
-		0,0,453,451,1,0,0,0,454,500,3,78,39,0,455,456,3,100,50,0,456,457,5,77,
-		0,0,457,458,3,76,38,0,458,500,1,0,0,0,459,460,3,100,50,0,460,461,5,56,
-		0,0,461,462,3,76,38,0,462,500,1,0,0,0,463,464,3,100,50,0,464,465,5,57,
-		0,0,465,466,3,76,38,0,466,500,1,0,0,0,467,468,3,100,50,0,468,469,5,58,
-		0,0,469,470,3,76,38,0,470,500,1,0,0,0,471,472,3,100,50,0,472,473,5,59,
-		0,0,473,474,3,76,38,0,474,500,1,0,0,0,475,476,3,100,50,0,476,477,5,60,
-		0,0,477,478,3,76,38,0,478,500,1,0,0,0,479,480,3,100,50,0,480,481,5,61,
-		0,0,481,482,3,76,38,0,482,500,1,0,0,0,483,484,3,100,50,0,484,485,5,62,
-		0,0,485,486,3,76,38,0,486,500,1,0,0,0,487,488,3,100,50,0,488,489,5,63,
-		0,0,489,490,3,76,38,0,490,500,1,0,0,0,491,492,3,100,50,0,492,493,5,64,
-		0,0,493,494,3,76,38,0,494,500,1,0,0,0,495,496,3,100,50,0,496,497,5,65,
-		0,0,497,498,3,76,38,0,498,500,1,0,0,0,499,454,1,0,0,0,499,455,1,0,0,0,
-		499,459,1,0,0,0,499,463,1,0,0,0,499,467,1,0,0,0,499,471,1,0,0,0,499,475,
-		1,0,0,0,499,479,1,0,0,0,499,483,1,0,0,0,499,487,1,0,0,0,499,491,1,0,0,
-		0,499,495,1,0,0,0,500,77,1,0,0,0,501,507,3,80,40,0,502,503,5,76,0,0,503,
-		504,3,74,37,0,504,505,5,75,0,0,505,506,3,76,38,0,506,508,1,0,0,0,507,502,
-		1,0,0,0,507,508,1,0,0,0,508,79,1,0,0,0,509,514,3,82,41,0,510,511,5,46,
-		0,0,511,513,3,82,41,0,512,510,1,0,0,0,513,516,1,0,0,0,514,512,1,0,0,0,
-		514,515,1,0,0,0,515,81,1,0,0,0,516,514,1,0,0,0,517,522,3,84,42,0,518,519,
-		5,47,0,0,519,521,3,84,42,0,520,518,1,0,0,0,521,524,1,0,0,0,522,520,1,0,
-		0,0,522,523,1,0,0,0,523,83,1,0,0,0,524,522,1,0,0,0,525,530,3,86,43,0,526,
-		527,5,87,0,0,527,529,3,86,43,0,528,526,1,0,0,0,529,532,1,0,0,0,530,528,
-		1,0,0,0,530,531,1,0,0,0,531,85,1,0,0,0,532,530,1,0,0,0,533,538,3,88,44,
-		0,534,535,5,86,0,0,535,537,3,88,44,0,536,534,1,0,0,0,537,540,1,0,0,0,538,
-		536,1,0,0,0,538,539,1,0,0,0,539,87,1,0,0,0,540,538,1,0,0,0,541,546,3,90,
-		45,0,542,543,5,85,0,0,543,545,3,90,45,0,544,542,1,0,0,0,545,548,1,0,0,
-		0,546,544,1,0,0,0,546,547,1,0,0,0,547,89,1,0,0,0,548,546,1,0,0,0,549,554,
-		3,92,46,0,550,551,7,2,0,0,551,553,3,92,46,0,552,550,1,0,0,0,553,556,1,
-		0,0,0,554,552,1,0,0,0,554,555,1,0,0,0,555,91,1,0,0,0,556,554,1,0,0,0,557,
-		562,3,94,47,0,558,559,7,3,0,0,559,561,3,94,47,0,560,558,1,0,0,0,561,564,
-		1,0,0,0,562,560,1,0,0,0,562,563,1,0,0,0,563,93,1,0,0,0,564,562,1,0,0,0,
-		565,570,3,96,48,0,566,567,7,4,0,0,567,569,3,96,48,0,568,566,1,0,0,0,569,
-		572,1,0,0,0,570,568,1,0,0,0,570,571,1,0,0,0,571,95,1,0,0,0,572,570,1,0,
-		0,0,573,578,3,98,49,0,574,575,7,5,0,0,575,577,3,98,49,0,576,574,1,0,0,
-		0,577,580,1,0,0,0,578,576,1,0,0,0,578,579,1,0,0,0,579,97,1,0,0,0,580,578,
-		1,0,0,0,581,586,3,100,50,0,582,583,7,6,0,0,583,585,3,100,50,0,584,582,
-		1,0,0,0,585,588,1,0,0,0,586,584,1,0,0,0,586,587,1,0,0,0,587,99,1,0,0,0,
-		588,586,1,0,0,0,589,590,5,66,0,0,590,591,3,8,4,0,591,592,5,67,0,0,592,
-		593,3,100,50,0,593,600,1,0,0,0,594,600,3,102,51,0,595,596,7,7,0,0,596,
-		600,3,100,50,0,597,598,7,8,0,0,598,600,3,100,50,0,599,589,1,0,0,0,599,
-		594,1,0,0,0,599,595,1,0,0,0,599,597,1,0,0,0,600,101,1,0,0,0,601,602,6,
-		51,-1,0,602,603,3,106,53,0,603,622,1,0,0,0,604,605,10,4,0,0,605,606,5,
-		68,0,0,606,607,3,74,37,0,607,608,5,69,0,0,608,621,1,0,0,0,609,610,10,3,
-		0,0,610,611,5,72,0,0,611,621,5,45,0,0,612,613,10,2,0,0,613,621,7,7,0,0,
-		614,615,10,1,0,0,615,617,5,66,0,0,616,618,3,104,52,0,617,616,1,0,0,0,617,
-		618,1,0,0,0,618,619,1,0,0,0,619,621,5,67,0,0,620,604,1,0,0,0,620,609,1,
-		0,0,0,620,612,1,0,0,0,620,614,1,0,0,0,621,624,1,0,0,0,622,620,1,0,0,0,
-		622,623,1,0,0,0,623,103,1,0,0,0,624,622,1,0,0,0,625,630,3,76,38,0,626,
-		627,5,73,0,0,627,629,3,76,38,0,628,626,1,0,0,0,629,632,1,0,0,0,630,628,
-		1,0,0,0,630,631,1,0,0,0,631,105,1,0,0,0,632,630,1,0,0,0,633,640,5,45,0,
-		0,634,640,3,108,54,0,635,636,5,66,0,0,636,637,3,74,37,0,637,638,5,67,0,
-		0,638,640,1,0,0,0,639,633,1,0,0,0,639,634,1,0,0,0,639,635,1,0,0,0,640,
-		107,1,0,0,0,641,642,7,9,0,0,642,109,1,0,0,0,67,113,122,135,140,144,150,
-		156,162,167,169,176,190,192,199,215,227,233,238,243,247,253,257,264,274,
-		282,285,298,303,307,314,320,325,329,333,371,375,382,385,390,392,408,413,
-		418,420,429,433,436,444,451,499,507,514,522,530,538,546,554,562,570,578,
-		586,599,617,620,622,630,639
+		2,50,7,50,2,51,7,51,2,52,7,52,2,53,7,53,2,54,7,54,2,55,7,55,2,56,7,56,
+		2,57,7,57,2,58,7,58,1,0,5,0,120,8,0,10,0,12,0,123,9,0,1,0,1,0,1,1,1,1,
+		1,1,1,1,3,1,131,8,1,1,2,1,2,1,3,1,3,1,3,5,3,138,8,3,10,3,12,3,141,9,3,
+		1,3,1,3,1,4,3,4,146,8,4,1,4,1,4,1,4,1,4,1,4,1,5,1,5,1,5,1,5,1,6,1,6,1,
+		7,1,7,1,7,1,7,1,7,5,7,164,8,7,10,7,12,7,167,9,7,1,7,1,7,3,7,171,8,7,1,
+		8,1,8,3,8,175,8,8,1,9,1,9,1,9,1,9,3,9,181,8,9,1,10,1,10,1,10,1,10,3,10,
+		187,8,10,1,10,1,10,1,10,1,10,3,10,193,8,10,1,11,1,11,1,11,5,11,198,8,11,
+		10,11,12,11,201,9,11,1,12,1,12,1,12,1,12,3,12,207,8,12,1,12,1,12,1,13,
+		1,13,1,13,1,13,1,13,1,13,1,13,1,14,1,14,1,14,5,14,221,8,14,10,14,12,14,
+		224,9,14,1,15,1,15,1,15,1,15,3,15,230,8,15,1,15,1,15,1,16,1,16,1,16,1,
+		16,1,16,1,17,1,17,1,17,1,17,1,18,5,18,244,8,18,10,18,12,18,247,9,18,1,
+		18,1,18,1,19,1,19,1,20,1,20,1,20,5,20,256,8,20,10,20,12,20,259,9,20,1,
+		21,1,21,1,21,3,21,264,8,21,1,21,5,21,267,8,21,10,21,12,21,270,9,21,1,21,
+		1,21,3,21,274,8,21,1,21,1,21,3,21,278,8,21,1,22,1,22,1,22,1,22,3,22,284,
+		8,22,1,22,1,22,3,22,288,8,22,1,23,1,23,1,23,5,23,293,8,23,10,23,12,23,
+		296,9,23,1,24,1,24,1,24,1,24,1,24,5,24,303,8,24,10,24,12,24,306,9,24,1,
+		24,1,24,1,25,1,25,1,25,3,25,313,8,25,1,25,3,25,316,8,25,1,26,1,26,1,26,
+		1,26,1,26,1,27,1,27,1,28,5,28,326,8,28,10,28,12,28,329,9,28,1,28,1,28,
+		1,28,1,28,3,28,335,8,28,1,28,1,28,1,28,3,28,340,8,28,1,28,1,28,3,28,344,
+		8,28,1,29,1,29,1,29,1,29,3,29,350,8,29,1,29,3,29,353,8,29,1,29,1,29,1,
+		30,1,30,1,30,5,30,360,8,30,10,30,12,30,363,9,30,1,31,5,31,366,8,31,10,
+		31,12,31,369,9,31,1,31,1,31,3,31,373,8,31,1,31,1,31,3,31,377,8,31,1,31,
+		1,31,3,31,381,8,31,1,32,1,32,1,33,4,33,386,8,33,11,33,12,33,387,1,33,1,
+		33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,
+		33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,33,1,
+		33,1,33,1,33,1,33,1,33,1,33,1,33,3,33,426,8,33,1,33,1,33,3,33,430,8,33,
+		1,33,1,33,1,33,1,33,1,33,3,33,437,8,33,1,33,3,33,440,8,33,1,34,1,34,1,
+		34,5,34,445,8,34,10,34,12,34,448,9,34,1,34,1,34,1,35,1,35,1,35,1,35,1,
+		35,1,35,1,35,1,35,1,35,1,35,1,35,3,35,463,8,35,1,36,1,36,1,36,3,36,468,
+		8,36,1,37,1,37,1,37,5,37,473,8,37,10,37,12,37,476,9,37,1,38,1,38,1,38,
+		1,38,1,38,1,38,3,38,484,8,38,1,39,1,39,3,39,488,8,39,1,39,3,39,491,8,39,
+		1,40,1,40,1,40,1,40,1,40,1,40,3,40,499,8,40,1,41,1,41,1,41,5,41,504,8,
+		41,10,41,12,41,507,9,41,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,
+		42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,
+		42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,1,
+		42,1,42,1,42,1,42,1,42,1,42,1,42,1,42,3,42,554,8,42,1,43,1,43,1,43,1,43,
+		1,43,1,43,3,43,562,8,43,1,44,1,44,1,44,5,44,567,8,44,10,44,12,44,570,9,
+		44,1,45,1,45,1,45,5,45,575,8,45,10,45,12,45,578,9,45,1,46,1,46,1,46,5,
+		46,583,8,46,10,46,12,46,586,9,46,1,47,1,47,1,47,5,47,591,8,47,10,47,12,
+		47,594,9,47,1,48,1,48,1,48,5,48,599,8,48,10,48,12,48,602,9,48,1,49,1,49,
+		1,49,5,49,607,8,49,10,49,12,49,610,9,49,1,50,1,50,1,50,5,50,615,8,50,10,
+		50,12,50,618,9,50,1,51,1,51,1,51,5,51,623,8,51,10,51,12,51,626,9,51,1,
+		52,1,52,1,52,5,52,631,8,52,10,52,12,52,634,9,52,1,53,1,53,1,53,5,53,639,
+		8,53,10,53,12,53,642,9,53,1,54,1,54,1,54,1,54,1,54,1,54,1,54,1,54,1,54,
+		1,54,3,54,654,8,54,1,55,1,55,1,55,1,55,1,55,1,55,1,55,1,55,1,55,1,55,1,
+		55,1,55,1,55,1,55,1,55,1,55,3,55,672,8,55,1,55,5,55,675,8,55,10,55,12,
+		55,678,9,55,1,56,1,56,1,56,5,56,683,8,56,10,56,12,56,686,9,56,1,57,1,57,
+		1,57,1,57,1,57,1,57,3,57,694,8,57,1,58,1,58,1,58,0,1,110,59,0,2,4,6,8,
+		10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,
+		58,60,62,64,66,68,70,72,74,76,78,80,82,84,86,88,90,92,94,96,98,100,102,
+		104,106,108,110,112,114,116,0,10,1,0,11,26,3,0,12,13,15,17,27,29,1,0,49,
+		50,2,0,51,52,89,90,1,0,53,54,1,0,79,80,1,0,81,83,1,0,55,56,2,0,79,80,84,
+		85,2,0,2,2,42,45,744,0,121,1,0,0,0,2,130,1,0,0,0,4,132,1,0,0,0,6,134,1,
+		0,0,0,8,145,1,0,0,0,10,152,1,0,0,0,12,156,1,0,0,0,14,158,1,0,0,0,16,174,
+		1,0,0,0,18,180,1,0,0,0,20,182,1,0,0,0,22,199,1,0,0,0,24,202,1,0,0,0,26,
+		210,1,0,0,0,28,222,1,0,0,0,30,225,1,0,0,0,32,233,1,0,0,0,34,238,1,0,0,
+		0,36,245,1,0,0,0,38,250,1,0,0,0,40,252,1,0,0,0,42,260,1,0,0,0,44,287,1,
+		0,0,0,46,289,1,0,0,0,48,297,1,0,0,0,50,315,1,0,0,0,52,317,1,0,0,0,54,322,
+		1,0,0,0,56,327,1,0,0,0,58,345,1,0,0,0,60,356,1,0,0,0,62,367,1,0,0,0,64,
+		382,1,0,0,0,66,439,1,0,0,0,68,441,1,0,0,0,70,462,1,0,0,0,72,464,1,0,0,
+		0,74,474,1,0,0,0,76,483,1,0,0,0,78,490,1,0,0,0,80,498,1,0,0,0,82,500,1,
+		0,0,0,84,553,1,0,0,0,86,555,1,0,0,0,88,563,1,0,0,0,90,571,1,0,0,0,92,579,
+		1,0,0,0,94,587,1,0,0,0,96,595,1,0,0,0,98,603,1,0,0,0,100,611,1,0,0,0,102,
+		619,1,0,0,0,104,627,1,0,0,0,106,635,1,0,0,0,108,653,1,0,0,0,110,655,1,
+		0,0,0,112,679,1,0,0,0,114,693,1,0,0,0,116,695,1,0,0,0,118,120,3,2,1,0,
+		119,118,1,0,0,0,120,123,1,0,0,0,121,119,1,0,0,0,121,122,1,0,0,0,122,124,
+		1,0,0,0,123,121,1,0,0,0,124,125,5,0,0,1,125,1,1,0,0,0,126,131,3,4,2,0,
+		127,131,3,18,9,0,128,131,3,56,28,0,129,131,5,75,0,0,130,126,1,0,0,0,130,
+		127,1,0,0,0,130,128,1,0,0,0,130,129,1,0,0,0,131,3,1,0,0,0,132,133,5,1,
+		0,0,133,5,1,0,0,0,134,139,3,8,4,0,135,136,5,48,0,0,136,138,3,8,4,0,137,
+		135,1,0,0,0,138,141,1,0,0,0,139,137,1,0,0,0,139,140,1,0,0,0,140,142,1,
+		0,0,0,141,139,1,0,0,0,142,143,5,0,0,1,143,7,1,0,0,0,144,146,5,84,0,0,145,
+		144,1,0,0,0,145,146,1,0,0,0,146,147,1,0,0,0,147,148,5,46,0,0,148,149,5,
+		67,0,0,149,150,5,46,0,0,150,151,5,68,0,0,151,9,1,0,0,0,152,153,5,46,0,
+		0,153,154,5,2,0,0,154,155,5,0,0,1,155,11,1,0,0,0,156,157,5,46,0,0,157,
+		13,1,0,0,0,158,170,3,12,6,0,159,160,5,89,0,0,160,165,3,16,8,0,161,162,
+		5,74,0,0,162,164,3,16,8,0,163,161,1,0,0,0,164,167,1,0,0,0,165,163,1,0,
+		0,0,165,166,1,0,0,0,166,168,1,0,0,0,167,165,1,0,0,0,168,169,5,90,0,0,169,
+		171,1,0,0,0,170,159,1,0,0,0,170,171,1,0,0,0,171,15,1,0,0,0,172,175,3,14,
+		7,0,173,175,5,45,0,0,174,172,1,0,0,0,174,173,1,0,0,0,175,17,1,0,0,0,176,
+		181,3,20,10,0,177,181,3,26,13,0,178,181,3,32,16,0,179,181,3,34,17,0,180,
+		176,1,0,0,0,180,177,1,0,0,0,180,178,1,0,0,0,180,179,1,0,0,0,181,19,1,0,
+		0,0,182,183,5,7,0,0,183,186,5,46,0,0,184,185,5,76,0,0,185,187,3,48,24,
+		0,186,184,1,0,0,0,186,187,1,0,0,0,187,188,1,0,0,0,188,189,5,71,0,0,189,
+		190,3,22,11,0,190,192,5,72,0,0,191,193,5,75,0,0,192,191,1,0,0,0,192,193,
+		1,0,0,0,193,21,1,0,0,0,194,198,3,24,12,0,195,198,3,4,2,0,196,198,5,75,
+		0,0,197,194,1,0,0,0,197,195,1,0,0,0,197,196,1,0,0,0,198,201,1,0,0,0,199,
+		197,1,0,0,0,199,200,1,0,0,0,200,23,1,0,0,0,201,199,1,0,0,0,202,203,3,36,
+		18,0,203,206,3,42,21,0,204,205,5,76,0,0,205,207,3,52,26,0,206,204,1,0,
+		0,0,206,207,1,0,0,0,207,208,1,0,0,0,208,209,5,75,0,0,209,25,1,0,0,0,210,
+		211,5,6,0,0,211,212,5,46,0,0,212,213,5,71,0,0,213,214,3,28,14,0,214,215,
+		5,72,0,0,215,216,5,75,0,0,216,27,1,0,0,0,217,221,3,30,15,0,218,221,3,4,
+		2,0,219,221,5,75,0,0,220,217,1,0,0,0,220,218,1,0,0,0,220,219,1,0,0,0,221,
+		224,1,0,0,0,222,220,1,0,0,0,222,223,1,0,0,0,223,29,1,0,0,0,224,222,1,0,
+		0,0,225,226,3,36,18,0,226,229,3,42,21,0,227,228,5,76,0,0,228,230,3,54,
+		27,0,229,227,1,0,0,0,229,230,1,0,0,0,230,231,1,0,0,0,231,232,5,75,0,0,
+		232,31,1,0,0,0,233,234,5,8,0,0,234,235,3,14,7,0,235,236,5,46,0,0,236,237,
+		5,75,0,0,237,33,1,0,0,0,238,239,3,36,18,0,239,240,3,40,20,0,240,241,5,
+		75,0,0,241,35,1,0,0,0,242,244,3,38,19,0,243,242,1,0,0,0,244,247,1,0,0,
+		0,245,243,1,0,0,0,245,246,1,0,0,0,246,248,1,0,0,0,247,245,1,0,0,0,248,
+		249,3,14,7,0,249,37,1,0,0,0,250,251,7,0,0,0,251,39,1,0,0,0,252,257,3,42,
+		21,0,253,254,5,74,0,0,254,256,3,42,21,0,255,253,1,0,0,0,256,259,1,0,0,
+		0,257,255,1,0,0,0,257,258,1,0,0,0,258,41,1,0,0,0,259,257,1,0,0,0,260,268,
+		5,46,0,0,261,263,5,69,0,0,262,264,3,82,41,0,263,262,1,0,0,0,263,264,1,
+		0,0,0,264,265,1,0,0,0,265,267,5,70,0,0,266,261,1,0,0,0,267,270,1,0,0,0,
+		268,266,1,0,0,0,268,269,1,0,0,0,269,273,1,0,0,0,270,268,1,0,0,0,271,272,
+		5,76,0,0,272,274,3,48,24,0,273,271,1,0,0,0,273,274,1,0,0,0,274,277,1,0,
+		0,0,275,276,5,78,0,0,276,278,3,44,22,0,277,275,1,0,0,0,277,278,1,0,0,0,
+		278,43,1,0,0,0,279,288,3,84,42,0,280,281,5,71,0,0,281,283,3,46,23,0,282,
+		284,5,74,0,0,283,282,1,0,0,0,283,284,1,0,0,0,284,285,1,0,0,0,285,286,5,
+		72,0,0,286,288,1,0,0,0,287,279,1,0,0,0,287,280,1,0,0,0,288,45,1,0,0,0,
+		289,294,3,44,22,0,290,291,5,74,0,0,291,293,3,44,22,0,292,290,1,0,0,0,293,
+		296,1,0,0,0,294,292,1,0,0,0,294,295,1,0,0,0,295,47,1,0,0,0,296,294,1,0,
+		0,0,297,298,5,9,0,0,298,299,5,67,0,0,299,304,3,50,25,0,300,301,5,74,0,
+		0,301,303,3,50,25,0,302,300,1,0,0,0,303,306,1,0,0,0,304,302,1,0,0,0,304,
+		305,1,0,0,0,305,307,1,0,0,0,306,304,1,0,0,0,307,308,5,68,0,0,308,49,1,
+		0,0,0,309,312,5,46,0,0,310,311,5,78,0,0,311,313,3,82,41,0,312,310,1,0,
+		0,0,312,313,1,0,0,0,313,316,1,0,0,0,314,316,3,82,41,0,315,309,1,0,0,0,
+		315,314,1,0,0,0,316,51,1,0,0,0,317,318,5,10,0,0,318,319,5,67,0,0,319,320,
+		3,82,41,0,320,321,5,68,0,0,321,53,1,0,0,0,322,323,5,46,0,0,323,55,1,0,
+		0,0,324,326,3,58,29,0,325,324,1,0,0,0,326,329,1,0,0,0,327,325,1,0,0,0,
+		327,328,1,0,0,0,328,330,1,0,0,0,329,327,1,0,0,0,330,331,3,36,18,0,331,
+		332,5,46,0,0,332,334,5,67,0,0,333,335,3,60,30,0,334,333,1,0,0,0,334,335,
+		1,0,0,0,335,336,1,0,0,0,336,339,5,68,0,0,337,338,5,76,0,0,338,340,3,54,
+		27,0,339,337,1,0,0,0,339,340,1,0,0,0,340,343,1,0,0,0,341,344,5,75,0,0,
+		342,344,3,68,34,0,343,341,1,0,0,0,343,342,1,0,0,0,344,57,1,0,0,0,345,346,
+		5,69,0,0,346,352,5,46,0,0,347,349,5,67,0,0,348,350,3,112,56,0,349,348,
+		1,0,0,0,349,350,1,0,0,0,350,351,1,0,0,0,351,353,5,68,0,0,352,347,1,0,0,
+		0,352,353,1,0,0,0,353,354,1,0,0,0,354,355,5,70,0,0,355,59,1,0,0,0,356,
+		361,3,62,31,0,357,358,5,74,0,0,358,360,3,62,31,0,359,357,1,0,0,0,360,363,
+		1,0,0,0,361,359,1,0,0,0,361,362,1,0,0,0,362,61,1,0,0,0,363,361,1,0,0,0,
+		364,366,3,64,32,0,365,364,1,0,0,0,366,369,1,0,0,0,367,365,1,0,0,0,367,
+		368,1,0,0,0,368,370,1,0,0,0,369,367,1,0,0,0,370,372,3,14,7,0,371,373,5,
+		46,0,0,372,371,1,0,0,0,372,373,1,0,0,0,373,376,1,0,0,0,374,375,5,76,0,
+		0,375,377,3,54,27,0,376,374,1,0,0,0,376,377,1,0,0,0,377,380,1,0,0,0,378,
+		379,5,78,0,0,379,381,3,44,22,0,380,378,1,0,0,0,380,381,1,0,0,0,381,63,
+		1,0,0,0,382,383,7,1,0,0,383,65,1,0,0,0,384,386,3,58,29,0,385,384,1,0,0,
+		0,386,387,1,0,0,0,387,385,1,0,0,0,387,388,1,0,0,0,388,389,1,0,0,0,389,
+		390,3,66,33,0,390,440,1,0,0,0,391,440,3,68,34,0,392,440,3,70,35,0,393,
+		394,5,30,0,0,394,395,5,67,0,0,395,396,3,82,41,0,396,397,5,68,0,0,397,398,
+		3,72,36,0,398,440,1,0,0,0,399,400,5,32,0,0,400,401,5,67,0,0,401,402,3,
+		82,41,0,402,403,5,68,0,0,403,404,5,71,0,0,404,405,3,74,37,0,405,406,5,
+		72,0,0,406,440,1,0,0,0,407,408,5,35,0,0,408,409,5,67,0,0,409,410,3,80,
+		40,0,410,411,5,68,0,0,411,412,3,66,33,0,412,440,1,0,0,0,413,414,5,36,0,
+		0,414,415,3,66,33,0,415,416,5,35,0,0,416,417,5,67,0,0,417,418,3,82,41,
+		0,418,419,5,68,0,0,419,420,5,75,0,0,420,440,1,0,0,0,421,422,5,37,0,0,422,
+		423,5,67,0,0,423,425,3,78,39,0,424,426,3,80,40,0,425,424,1,0,0,0,425,426,
+		1,0,0,0,426,427,1,0,0,0,427,429,5,75,0,0,428,430,3,82,41,0,429,428,1,0,
+		0,0,429,430,1,0,0,0,430,431,1,0,0,0,431,432,5,68,0,0,432,433,3,66,33,0,
+		433,440,1,0,0,0,434,436,5,38,0,0,435,437,3,82,41,0,436,435,1,0,0,0,436,
+		437,1,0,0,0,437,438,1,0,0,0,438,440,5,75,0,0,439,385,1,0,0,0,439,391,1,
+		0,0,0,439,392,1,0,0,0,439,393,1,0,0,0,439,399,1,0,0,0,439,407,1,0,0,0,
+		439,413,1,0,0,0,439,421,1,0,0,0,439,434,1,0,0,0,440,67,1,0,0,0,441,446,
+		5,71,0,0,442,445,3,66,33,0,443,445,3,4,2,0,444,442,1,0,0,0,444,443,1,0,
+		0,0,445,448,1,0,0,0,446,444,1,0,0,0,446,447,1,0,0,0,447,449,1,0,0,0,448,
+		446,1,0,0,0,449,450,5,72,0,0,450,69,1,0,0,0,451,463,3,18,9,0,452,453,3,
+		82,41,0,453,454,5,75,0,0,454,463,1,0,0,0,455,456,5,41,0,0,456,463,5,75,
+		0,0,457,458,5,39,0,0,458,463,5,75,0,0,459,460,5,40,0,0,460,463,5,75,0,
+		0,461,463,5,75,0,0,462,451,1,0,0,0,462,452,1,0,0,0,462,455,1,0,0,0,462,
+		457,1,0,0,0,462,459,1,0,0,0,462,461,1,0,0,0,463,71,1,0,0,0,464,467,3,66,
+		33,0,465,466,5,31,0,0,466,468,3,66,33,0,467,465,1,0,0,0,467,468,1,0,0,
+		0,468,73,1,0,0,0,469,473,3,76,38,0,470,473,3,66,33,0,471,473,3,4,2,0,472,
+		469,1,0,0,0,472,470,1,0,0,0,472,471,1,0,0,0,473,476,1,0,0,0,474,472,1,
+		0,0,0,474,475,1,0,0,0,475,75,1,0,0,0,476,474,1,0,0,0,477,478,5,33,0,0,
+		478,479,3,82,41,0,479,480,5,76,0,0,480,484,1,0,0,0,481,482,5,34,0,0,482,
+		484,5,76,0,0,483,477,1,0,0,0,483,481,1,0,0,0,484,77,1,0,0,0,485,491,3,
+		18,9,0,486,488,3,82,41,0,487,486,1,0,0,0,487,488,1,0,0,0,488,489,1,0,0,
+		0,489,491,5,75,0,0,490,485,1,0,0,0,490,487,1,0,0,0,491,79,1,0,0,0,492,
+		499,3,82,41,0,493,494,3,36,18,0,494,495,5,46,0,0,495,496,5,78,0,0,496,
+		497,3,44,22,0,497,499,1,0,0,0,498,492,1,0,0,0,498,493,1,0,0,0,499,81,1,
+		0,0,0,500,505,3,84,42,0,501,502,5,74,0,0,502,504,3,84,42,0,503,501,1,0,
+		0,0,504,507,1,0,0,0,505,503,1,0,0,0,505,506,1,0,0,0,506,83,1,0,0,0,507,
+		505,1,0,0,0,508,554,3,86,43,0,509,510,3,108,54,0,510,511,5,78,0,0,511,
+		512,3,84,42,0,512,554,1,0,0,0,513,514,3,108,54,0,514,515,5,57,0,0,515,
+		516,3,84,42,0,516,554,1,0,0,0,517,518,3,108,54,0,518,519,5,58,0,0,519,
+		520,3,84,42,0,520,554,1,0,0,0,521,522,3,108,54,0,522,523,5,59,0,0,523,
+		524,3,84,42,0,524,554,1,0,0,0,525,526,3,108,54,0,526,527,5,60,0,0,527,
+		528,3,84,42,0,528,554,1,0,0,0,529,530,3,108,54,0,530,531,5,61,0,0,531,
+		532,3,84,42,0,532,554,1,0,0,0,533,534,3,108,54,0,534,535,5,62,0,0,535,
+		536,3,84,42,0,536,554,1,0,0,0,537,538,3,108,54,0,538,539,5,63,0,0,539,
+		540,3,84,42,0,540,554,1,0,0,0,541,542,3,108,54,0,542,543,5,64,0,0,543,
+		544,3,84,42,0,544,554,1,0,0,0,545,546,3,108,54,0,546,547,5,65,0,0,547,
+		548,3,84,42,0,548,554,1,0,0,0,549,550,3,108,54,0,550,551,5,66,0,0,551,
+		552,3,84,42,0,552,554,1,0,0,0,553,508,1,0,0,0,553,509,1,0,0,0,553,513,
+		1,0,0,0,553,517,1,0,0,0,553,521,1,0,0,0,553,525,1,0,0,0,553,529,1,0,0,
+		0,553,533,1,0,0,0,553,537,1,0,0,0,553,541,1,0,0,0,553,545,1,0,0,0,553,
+		549,1,0,0,0,554,85,1,0,0,0,555,561,3,88,44,0,556,557,5,77,0,0,557,558,
+		3,82,41,0,558,559,5,76,0,0,559,560,3,84,42,0,560,562,1,0,0,0,561,556,1,
+		0,0,0,561,562,1,0,0,0,562,87,1,0,0,0,563,568,3,90,45,0,564,565,5,47,0,
+		0,565,567,3,90,45,0,566,564,1,0,0,0,567,570,1,0,0,0,568,566,1,0,0,0,568,
+		569,1,0,0,0,569,89,1,0,0,0,570,568,1,0,0,0,571,576,3,92,46,0,572,573,5,
+		48,0,0,573,575,3,92,46,0,574,572,1,0,0,0,575,578,1,0,0,0,576,574,1,0,0,
+		0,576,577,1,0,0,0,577,91,1,0,0,0,578,576,1,0,0,0,579,584,3,94,47,0,580,
+		581,5,88,0,0,581,583,3,94,47,0,582,580,1,0,0,0,583,586,1,0,0,0,584,582,
+		1,0,0,0,584,585,1,0,0,0,585,93,1,0,0,0,586,584,1,0,0,0,587,592,3,96,48,
+		0,588,589,5,87,0,0,589,591,3,96,48,0,590,588,1,0,0,0,591,594,1,0,0,0,592,
+		590,1,0,0,0,592,593,1,0,0,0,593,95,1,0,0,0,594,592,1,0,0,0,595,600,3,98,
+		49,0,596,597,5,86,0,0,597,599,3,98,49,0,598,596,1,0,0,0,599,602,1,0,0,
+		0,600,598,1,0,0,0,600,601,1,0,0,0,601,97,1,0,0,0,602,600,1,0,0,0,603,608,
+		3,100,50,0,604,605,7,2,0,0,605,607,3,100,50,0,606,604,1,0,0,0,607,610,
+		1,0,0,0,608,606,1,0,0,0,608,609,1,0,0,0,609,99,1,0,0,0,610,608,1,0,0,0,
+		611,616,3,102,51,0,612,613,7,3,0,0,613,615,3,102,51,0,614,612,1,0,0,0,
+		615,618,1,0,0,0,616,614,1,0,0,0,616,617,1,0,0,0,617,101,1,0,0,0,618,616,
+		1,0,0,0,619,624,3,104,52,0,620,621,7,4,0,0,621,623,3,104,52,0,622,620,
+		1,0,0,0,623,626,1,0,0,0,624,622,1,0,0,0,624,625,1,0,0,0,625,103,1,0,0,
+		0,626,624,1,0,0,0,627,632,3,106,53,0,628,629,7,5,0,0,629,631,3,106,53,
+		0,630,628,1,0,0,0,631,634,1,0,0,0,632,630,1,0,0,0,632,633,1,0,0,0,633,
+		105,1,0,0,0,634,632,1,0,0,0,635,640,3,108,54,0,636,637,7,6,0,0,637,639,
+		3,108,54,0,638,636,1,0,0,0,639,642,1,0,0,0,640,638,1,0,0,0,640,641,1,0,
+		0,0,641,107,1,0,0,0,642,640,1,0,0,0,643,644,5,67,0,0,644,645,3,14,7,0,
+		645,646,5,68,0,0,646,647,3,108,54,0,647,654,1,0,0,0,648,654,3,110,55,0,
+		649,650,7,7,0,0,650,654,3,108,54,0,651,652,7,8,0,0,652,654,3,108,54,0,
+		653,643,1,0,0,0,653,648,1,0,0,0,653,649,1,0,0,0,653,651,1,0,0,0,654,109,
+		1,0,0,0,655,656,6,55,-1,0,656,657,3,114,57,0,657,676,1,0,0,0,658,659,10,
+		4,0,0,659,660,5,69,0,0,660,661,3,82,41,0,661,662,5,70,0,0,662,675,1,0,
+		0,0,663,664,10,3,0,0,664,665,5,73,0,0,665,675,5,46,0,0,666,667,10,2,0,
+		0,667,675,7,7,0,0,668,669,10,1,0,0,669,671,5,67,0,0,670,672,3,112,56,0,
+		671,670,1,0,0,0,671,672,1,0,0,0,672,673,1,0,0,0,673,675,5,68,0,0,674,658,
+		1,0,0,0,674,663,1,0,0,0,674,666,1,0,0,0,674,668,1,0,0,0,675,678,1,0,0,
+		0,676,674,1,0,0,0,676,677,1,0,0,0,677,111,1,0,0,0,678,676,1,0,0,0,679,
+		684,3,84,42,0,680,681,5,74,0,0,681,683,3,84,42,0,682,680,1,0,0,0,683,686,
+		1,0,0,0,684,682,1,0,0,0,684,685,1,0,0,0,685,113,1,0,0,0,686,684,1,0,0,
+		0,687,694,5,46,0,0,688,694,3,116,58,0,689,690,5,67,0,0,690,691,3,82,41,
+		0,691,692,5,68,0,0,692,694,1,0,0,0,693,687,1,0,0,0,693,688,1,0,0,0,693,
+		689,1,0,0,0,694,115,1,0,0,0,695,696,7,9,0,0,696,117,1,0,0,0,73,121,130,
+		139,145,165,170,174,180,186,192,197,199,206,220,222,229,245,257,263,268,
+		273,277,283,287,294,304,312,315,327,334,339,343,349,352,361,367,372,376,
+		380,387,425,429,436,439,444,446,462,467,472,474,483,487,490,498,505,553,
+		561,568,576,584,592,600,608,616,624,632,640,653,671,674,676,684,693
 	};
 
 	public static readonly ATN _ATN =

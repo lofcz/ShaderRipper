@@ -792,25 +792,13 @@ namespace ShaderRipper.Emit
             if (guards.Count == 0) return false;
 
             var atoms = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (string g in guards)
-                foreach (Match m in Regex.Matches(g, @"defined\((\w+)\)"))
-                    atoms.Add(m.Groups[1].Value);
-            // Past this many keywords the enumeration stops being worth its cost,
-            // and keeping the `#else` is always safe.
-            if (atoms.Count == 0 || atoms.Count > 16) return false;
-
-            // An OR term means a group with several alternatives on at once, which a
-            // multi_compile line cannot produce; such a chain keeps its fallback.
             var cubes = new List<Dictionary<string, bool>>(guards.Count);
-            foreach (string g in guards)
+            foreach (string guard in guards)
             {
-                var cube = new Dictionary<string, bool>(StringComparer.Ordinal);
-                foreach (string term in g.Split(new[] { "&&" }, StringSplitOptions.None))
-                {
-                    Match m = Regex.Match(term.Trim(), @"^(!?)\s*defined\((\w+)\)$");
-                    if (!m.Success) return false;
-                    cube[m.Groups[2].Value] = m.Groups[1].Value.Length == 0;
-                }
+                var cube = HlslTree.Guard(guard);
+                if (cube == null) return false;
+                atoms.UnionWith(cube.Keys);
+                if (atoms.Count > 16) return false;
                 cubes.Add(cube);
             }
 
@@ -931,12 +919,8 @@ namespace ShaderRipper.Emit
             // `stage_in`, which is where the field names, types and semantics already
             // are -- no second source of truth.
             var fields = new List<(string type, string name, string sem)>();
-            var m = Regex.Match(fragment ?? "",
-                                @"struct\s+stage_in\s*\{(.*?)\}", RegexOptions.Singleline);
-            if (m.Success)
-                foreach (Match f in Regex.Matches(m.Groups[1].Value,
-                                                  @"(\w+)\s+(\w+)\s*:\s*([A-Za-z_]\w*)\s*;"))
-                    fields.Add((f.Groups[1].Value, f.Groups[2].Value, f.Groups[3].Value));
+            foreach (var member in Plugins.Hlsl.StructTools.Members(Plugins.Hlsl.StructTools.ReadStruct(fragment, "stage_in")))
+                fields.Add((member.Type, member.Name, member.Semantic));
 
             var sb = new StringBuilder();
             sb.Append("struct fs_out\n{\n");
@@ -1811,37 +1795,6 @@ namespace ShaderRipper.Emit
             $"cbuffer {name} : register(b{slot})";
 
         /// <summary>
-        /// A whole variant body: every top-level item the parse tree carries
-        /// (cbuffers, structs, globals, functions), with the entry point renamed
-        /// to the ShaderLab name.  A variant must be self-contained -- each
-        /// `#if` branch declares its own state, exactly like the original
-        /// source's per-variant sections did.
-        /// </summary>
-        private static string WholeStage(Stage stage)
-        {
-            if (stage?.Hlsl == null) return "";
-            var items = HlslTree.Split(stage.Hlsl, out var errs);
-            if (items.Count == 1 && items[0].Kind == "raw")
-                return items[0].Text;
-            var sb2 = new StringBuilder();
-            bool renamed = false;
-            foreach (var it in items)
-            {
-                string t = it.Text;
-                if (it.Kind == "func" && !renamed && !string.IsNullOrEmpty(stage.Entry))
-                {
-                    int nl = t.IndexOf('\n');
-                    string head = nl < 0 ? t : t[..nl];
-                    head = RenameEntry(head, stage.Entry);
-                    t = nl < 0 ? head : head + t[nl..];
-                    renamed = true;
-                }
-                sb2.Append(t).Append('\n');
-            }
-            return sb2.ToString().TrimEnd();
-        }
-
-        /// <summary>
         /// Merge the SPIR-V route's per-stage interface structs into one v2f.
         ///
         /// The vertex translation returns <c>SPIRV_Cross_Output_vs</c>; the fragment
@@ -1861,129 +1814,12 @@ namespace ShaderRipper.Emit
         private static (Stage, Stage) MergeSpirvInterface(Stage vs, Stage ps)
         {
             if (vs?.Hlsl == null || ps?.Hlsl == null) return (vs, ps);
-            if (!vs.Hlsl.Contains("struct SPIRV_Cross_Output_vs") ||
-                !ps.Hlsl.Contains("struct SPIRV_Cross_Input_ps")) return (vs, ps);
-
-            string vsOut = ReadStruct(vs.Hlsl, "SPIRV_Cross_Output_vs");
-            string psIn = ReadStruct(ps.Hlsl, "SPIRV_Cross_Input_ps");
-            string psOut = ReadStruct(ps.Hlsl, "SPIRV_Cross_Output_ps");
-            if (vsOut == null || psIn == null || psOut == null) return (vs, ps);
-
-            // The interpolator set: the vertex output's members minus its position.
-            // The fragment reads a SUBSET of them -- a vertex program routinely emits
-            // an interpolator a keyword-off path never consumes, and requiring the two
-            // lists to be equal refused exactly those programs and left them unmerged
-            // (an unmerged pair does not link, so the material drew nothing).
-            // Matching by semantic keeps the vertex's full output and points each
-            // fragment member at the vertex member carrying the same semantic; the two
-            // modules name their copies independently (the vertex calls the colour
-            // `vs_82`, the fragment `ps_105`).
-            var members = new List<(string type, string name, string semantic)>();
-            foreach (var m in StructMembers(vsOut))
-            {
-                if (m.semantic == "SV_Position") continue;
-                members.Add(m);
-            }
-            var pixelSide = StructMembers(psIn).Where(m => m.semantic != "SV_Position").ToList();
-
-            // A program with no interpolators at all is legal -- a solid-colour or
-            // clear pass writes only the clip-space position and reads nothing
-            // interpolated -- and it still has to merge: the pixel input declaring
-            // SV_Position as its own struct does not link against the vertex output
-            // any more than a richer pair would.
-            var bySemantic = new Dictionary<string, (string type, string name, string semantic)>(StringComparer.Ordinal);
-            foreach (var m in members)
-                if (!bySemantic.ContainsKey(m.semantic)) bySemantic[m.semantic] = m;
-
-            // A fragment member with no vertex counterpart reads an interpolator the
-            // vertex never writes: nothing a merged declaration could supply.
-            foreach (var m in pixelSide)
-                if (!bySemantic.ContainsKey(m.semantic)) return (vs, ps);
-
-            // Fragment spelling -> vertex spelling.
-            var pixelNames = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var m in pixelSide)
-            {
-                string target = bySemantic[m.semantic].name;
-                if (m.name != target) pixelNames[m.name] = target;
-            }
-
-            // v2f: position first, then the interpolators in vertex order.
-            var sb = new StringBuilder();
-            sb.Append("struct v2f\n{\n");
-            sb.Append("    float4 gl_Position : SV_Position;\n");
-            foreach (var (type, name, semantic) in members)
-                sb.Append($"    {type} {name} : {semantic};\n");
-            sb.Append("};");
-            string v2f = sb.ToString();
-
-            // The pixel output keeps its own name, tagged so no variant can collide
-            // with the vertex side or with a second variant.
-            string pixelOut = psOut.Replace("SPIRV_Cross_Output_ps", "SPIRV_Cross_Output_pixel");
-
-            string ApplyVertex(string hlsl)
-            {
-                // Struct declarations: the vertex input (mesh streams) stays; the
-                // vertex output folds into v2f.  The pixel-side structs are untouched
-                // here -- their text lives in the fragment stage.
-                hlsl = ReplaceStruct(hlsl, "SPIRV_Cross_Output_vs", "");
-
-                hlsl = System.Text.RegularExpressions.Regex.Replace(
-                    hlsl, @"SPIRV_Cross_Output_vs\s+vert\s*\(",
-                    "v2f vert(");
-                hlsl = hlsl.Replace("SPIRV_Cross_Output_vs stage_output;", "v2f stage_output;");
-                return hlsl;
-            }
-
-            string ApplyFragment(string hlsl)
-            {
-                // The pixel input folds into v2f, whose members spell the vertex's
-                // names; every `stage_input.<pixel name>` moves to the vertex name.
-                hlsl = ReplaceStruct(hlsl, "SPIRV_Cross_Input_ps", "");
-                hlsl = ReplaceStruct(hlsl, "SPIRV_Cross_Output_ps", pixelOut);
-                // The v2f goes above the pixel output struct, with nothing between
-                // them but a blank line.  Indenting the insertion point would put
-                // leading spaces on that struct's declaration line, and Reindent
-                // reads the first non-blank line's column as the block's base -- so
-                // every member of the struct would collapse onto that column and
-                // the declaration would come out flat.
-                int at = hlsl.IndexOf("struct SPIRV_Cross_Output_pixel", StringComparison.Ordinal);
-                hlsl = hlsl.Insert(at < 0 ? 0 : at, v2f + "\n\n");
-
-                hlsl = System.Text.RegularExpressions.Regex.Replace(
-                    hlsl, @"SPIRV_Cross_Output_ps\s+frag\s*\(\s*SPIRV_Cross_Input_ps\s+(\w+)\s*\)",
-                    "SPIRV_Cross_Output_pixel frag(v2f $1)");
-                hlsl = hlsl.Replace("SPIRV_Cross_Output_ps stage_output;", "SPIRV_Cross_Output_pixel stage_output;");
-
-                foreach (var kv in pixelNames)
-                    hlsl = System.Text.RegularExpressions.Regex.Replace(
-                        hlsl, @"\bstage_input\." + System.Text.RegularExpressions.Regex.Escape(kv.Key) + @"\b",
-                        "stage_input." + kv.Value);
-                return hlsl;
-            }
-
-            return (new Stage { Hlsl = ApplyVertex(vs.Hlsl), Entry = vs.Entry },
-                       new Stage { Hlsl = ApplyFragment(ps.Hlsl), Entry = ps.Entry });
-        }
-
-        /// <summary>The struct declaration's full text, or null when absent.</summary>
-        private static string ReadStruct(string hlsl, string name) =>
-            Plugins.Hlsl.StructTools.ReadStruct(hlsl, name);
-
-        /// <summary>Remove one struct declaration from the text.</summary>
-        private static string ReplaceStruct(string hlsl, string name, string replacement) =>
-            Plugins.Hlsl.StructTools.ReplaceStruct(hlsl, name, replacement);
-
-        /// <summary>
-        /// The members of a struct body: type, name, semantic.  Only the
-        /// `type name : semantic;` shape the translators emit is understood.
-        /// </summary>
-        private static List<(string type, string name, string semantic)> StructMembers(string structText)
-        {
-            var result = new List<(string, string, string)>();
-            foreach (Plugins.Hlsl.StructMember m in Plugins.Hlsl.StructTools.Members(structText))
-                result.Add((m.Type, m.Name, m.Semantic));
-            return result;
+            var merged = Plugins.Hlsl.StructTools.Merge(vs.Hlsl, ps.Hlsl,
+                "SPIRV_Cross_Output_vs", "SPIRV_Cross_Input_ps", "v2f",
+                "SPIRV_Cross_Output_ps", "SPIRV_Cross_Output_pixel");
+            return merged.Merged
+                ? (new Stage { Hlsl = merged.Vertex, Entry = vs.Entry }, new Stage { Hlsl = merged.Fragment, Entry = ps.Entry })
+                : (vs, ps);
         }
 
         private static string Function(Stage stage)

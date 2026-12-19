@@ -51,6 +51,24 @@ public interface IHlslVisitor<Result> : IParseTreeVisitor<Result> {
 	/// <return>The visitor result.</return>
 	Result VisitPpLine([NotNull] HlslParser.PpLineContext context);
 	/// <summary>
+	/// Visit a parse tree produced by <see cref="HlslParser.variantGuard"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitVariantGuard([NotNull] HlslParser.VariantGuardContext context);
+	/// <summary>
+	/// Visit a parse tree produced by <see cref="HlslParser.keywordTest"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitKeywordTest([NotNull] HlslParser.KeywordTestContext context);
+	/// <summary>
+	/// Visit a parse tree produced by <see cref="HlslParser.includeDirective"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitIncludeDirective([NotNull] HlslParser.IncludeDirectiveContext context);
+	/// <summary>
 	/// Visit a parse tree produced by <see cref="HlslParser.typeName"/>.
 	/// </summary>
 	/// <param name="context">The parse tree.</param>
@@ -189,6 +207,12 @@ public interface IHlslVisitor<Result> : IParseTreeVisitor<Result> {
 	/// <return>The visitor result.</return>
 	Result VisitFunctionDefinition([NotNull] HlslParser.FunctionDefinitionContext context);
 	/// <summary>
+	/// Visit a parse tree produced by <see cref="HlslParser.attributeSpecifier"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitAttributeSpecifier([NotNull] HlslParser.AttributeSpecifierContext context);
+	/// <summary>
 	/// Visit a parse tree produced by <see cref="HlslParser.parameterList"/>.
 	/// </summary>
 	/// <param name="context">The parse tree.</param>
@@ -206,6 +230,13 @@ public interface IHlslVisitor<Result> : IParseTreeVisitor<Result> {
 	/// <param name="context">The parse tree.</param>
 	/// <return>The visitor result.</return>
 	Result VisitParameterModifier([NotNull] HlslParser.ParameterModifierContext context);
+	/// <summary>
+	/// Visit a parse tree produced by the <c>attributedStmt</c>
+	/// labeled alternative in <see cref="HlslParser.statement"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitAttributedStmt([NotNull] HlslParser.AttributedStmtContext context);
 	/// <summary>
 	/// Visit a parse tree produced by the <c>compoundStmt</c>
 	/// labeled alternative in <see cref="HlslParser.statement"/>.

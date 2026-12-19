@@ -41,6 +41,21 @@ ppLine
     : PP
     ;
 
+// Variant guards come from the compiler keyword table, outside the HLSL unit.
+// Deliberately accept only conjunctions of positive or negated defined tests.
+variantGuard
+    : keywordTest (AND_OP keywordTest)* EOF
+    ;
+
+keywordTest
+    : BANG? IDENT LPAREN IDENT RPAREN
+    ;
+
+// Parsed on the contents of a PP token after its leading '#' has been consumed.
+includeDirective
+    : IDENT STRING EOF
+    ;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -175,7 +190,11 @@ semantic
 // ---------------------------------------------------------------------------
 
 functionDefinition
-    : fullySpecifiedType IDENT LPAREN parameterList? RPAREN (COLON semantic)? (SEMI | compoundStatement)
+    : attributeSpecifier* fullySpecifiedType IDENT LPAREN parameterList? RPAREN (COLON semantic)? (SEMI | compoundStatement)
+    ;
+
+attributeSpecifier
+    : LBRACK IDENT (LPAREN argumentList? RPAREN)? RBRACK
     ;
 
 parameterList
@@ -203,7 +222,8 @@ parameterModifier
 // ---------------------------------------------------------------------------
 
 statement
-    : compoundStatement                                   # compoundStmt
+    : attributeSpecifier+ statement                        # attributedStmt
+    | compoundStatement                                   # compoundStmt
     | simpleStatement                                     # simpleStmt
     | IF LPAREN expression RPAREN selectionRest            # ifStmt
     | SWITCH LPAREN expression RPAREN LBRACE switchBody RBRACE # switchStmt
@@ -348,13 +368,15 @@ literal
     | HEXCONSTANT
     | FLOATCONSTANT
     | BOOLCONSTANT
+    | STRING
     ;
 
 // ---------------------------------------------------------------------------
 // Lexer
 // ---------------------------------------------------------------------------
 
-PP : '#' ~[\r\n]* ;
+PP : '#' ('\\' '\r'? '\n' | ~[\r\n])* ;
+STRING : '"' ('\\' ~[\r\n] | ~["\\\r\n])* '"' ;
 
 // Comments are not part of the grammar -- they go to the hidden channel, so the
 // emitter's annotation lines (`// cb0 = $Globals ...`) can sit anywhere without
@@ -362,7 +384,7 @@ PP : '#' ~[\r\n]* ;
 LINE_COMMENT  : '//' ~[\r\n]* -> channel(HIDDEN) ;
 BLOCK_COMMENT : '/*' .*? '*/' -> channel(HIDDEN) ;
 
-WS : [ \t\r\n]+ -> skip ;
+WS : [ \t\r\n]+ -> channel(HIDDEN) ;
 
 // Keywords.  Longest spellings first where one is a prefix of another; ANTLR
 // breaks equal-length ties by rule order, so each keyword must precede IDENT.

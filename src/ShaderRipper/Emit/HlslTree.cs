@@ -5,17 +5,7 @@ using Antlr4.Runtime;
 
 namespace ShaderRipper.Emit
 {
-    /// <summary>
-    /// Splits a translated HLSL program into its top-level items using the
-    /// <c>Hlsl.g4</c> parse tree -- not string scanning.
-    ///
-    /// The variant assembler and the cross-stage merge both need the same three-way
-    /// cut: preprocessor lines, external declarations and function definitions.
-    /// Cutting on the parse tree keeps that decision grammatical, so a
-    /// <c>float4 _Color;</c> inside a function body can never be mistaken for a
-    /// global.  Item text comes from the original source over the line span the tree
-    /// reports, so re-emitting reproduces the input verbatim.
-    /// </summary>
+    /// <summary>HLSL source, token stream and syntax for transformations that retain trivia.</summary>
     internal static class HlslTree
     {
         public sealed class Item
@@ -25,145 +15,125 @@ namespace ShaderRipper.Emit
             public string Text = "";
             public string Name = "";
             public int StartLine;
+            public HlslParser.ExternalItemContext Node;
             /// <summary>cbuffer register when the tree names one, -1 otherwise.</summary>
             public int Register = -1;
         }
 
-        public static List<Item> Split(string hlsl, out int parseErrors)
+        public sealed record Document(string Source, CommonTokenStream Tokens,
+            HlslParser.TranslationUnitContext Root, int Errors)
         {
-            parseErrors = 0;
-            var items = new List<Item>();
-            if (string.IsNullOrWhiteSpace(hlsl)) return items;
+            public string Text(ParserRuleContext node) => Source[node.Start.StartIndex..(node.Stop.StopIndex + 1)];
 
-            // The grammar has no attribute rule, but the emitter writes fxc's
-            // `[loop]` / `[unroll]` / `[branch]` lines, and one of those makes the
-            // whole translation unit fail to parse.  Masking their text (keeping
-            // the line count and therefore every line number) lets the tree cover
-            // the item that contains them, and the item text is still taken from
-            // the original source, so the attribute survives in the output.
-            string parseText = MaskAttributes(hlsl);
+            public IEnumerable<T> Nodes<T>() where T : ParserRuleContext => Descendants<T>(Root);
+        }
 
-            var input = new AntlrInputStream(parseText);
-            var lexer = new HlslLexer(input);
+        public static IEnumerable<T> Descendants<T>(ParserRuleContext root) where T : ParserRuleContext
+        {
+            var pending = new Stack<ParserRuleContext>();
+            pending.Push(root);
+            while (pending.TryPop(out var node))
+            {
+                if (node is T match) yield return match;
+                for (int i = node.ChildCount - 1; i >= 0; --i)
+                    if (node.GetChild(i) is ParserRuleContext child) pending.Push(child);
+            }
+        }
+
+        private static HlslParser Parser(string hlsl, Collector errors, out CommonTokenStream tokens)
+        {
+            var lexer = new HlslLexer(new AntlrInputStream(hlsl));
             lexer.RemoveErrorListeners();
-            var tokens = new CommonTokenStream(lexer);
+            lexer.AddErrorListener(errors);
+            tokens = new CommonTokenStream(lexer);
             var parser = new HlslParser(tokens);
             parser.RemoveErrorListeners();
-            var errs = new List<string>();
-            parser.AddErrorListener(new Collector(errs));
+            parser.AddErrorListener(errors);
+            return parser;
+        }
 
-            var tree = parser.translationUnit();
-            parseErrors = errs.Count;
+        public static string Include(string directive)
+        {
+            if (string.IsNullOrEmpty(directive) || directive[0] != '#') return null;
+            var errors = new Collector();
+            var parsed = Parser(directive[1..], errors, out _).includeDirective();
+            return errors.Count == 0 && parsed.IDENT().GetText() == "include"
+                ? parsed.STRING().GetText()[1..^1] : null;
+        }
 
-            string[] lines = hlsl.Replace("\r\n", "\n").Split('\n');
-
-            foreach (var child in tree.children.OfType<HlslParser.ExternalItemContext>())
+        public static Dictionary<string, bool> Guard(string guard)
+        {
+            var errors = new Collector();
+            var parsed = Parser(guard, errors, out _).variantGuard();
+            if (errors.Count != 0) return null;
+            var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var test in parsed.keywordTest())
             {
-                var it = new Item { StartLine = child.Start.Line - 1 };
-                if (child.ppLine() != null)
-                {
-                    it.Kind = "pp";
-                    it.Text = Span(lines, child);
-                }
-                else if (child.functionDefinition() != null)
-                {
-                    var fn = child.functionDefinition();
-                    it.Kind = "func";
-                    it.Name = fn.IDENT()?.GetText() ?? "";
-                    it.Text = Span(lines, child);
-                }
-                else if (child.declaration() != null)
-                {
-                    var d = child.declaration();
-                    if (d.cbufferDecl() != null)
-                    {
-                        var cb = d.cbufferDecl();
-                        it.Kind = "cbuffer";
-                        it.Name = cb.IDENT()?.GetText() ?? "";
-                        it.Register = ParseRegister(cb.registerSpec());
-                    }
-                    else if (d.structDecl() != null)
-                    {
-                        it.Kind = "struct";
-                        it.Name = d.structDecl().IDENT()?.GetText() ?? "";
-                    }
-                    else it.Kind = "decl";
-                    it.Text = Span(lines, child);
-                }
-                else // bare SEMI
-                {
-                    it.Kind = "semi";
-                    it.Text = Span(lines, child);
-                }
-                if (!string.IsNullOrWhiteSpace(it.Text)) items.Add(it);
+                if (test.IDENT(0).GetText() != "defined") return null;
+                string name = test.IDENT(1).GetText();
+                bool value = test.BANG() == null;
+                if (result.TryGetValue(name, out bool previous) && previous != value) return null;
+                result[name] = value;
             }
+            return result;
+        }
 
-            // A body the grammar cannot carry (emitter edge cases) degrades to
-            // one unparsed item rather than losing the program.
-            if (parseErrors > 0)
-                return new List<Item> { new() { Kind = "raw", Text = hlsl.TrimEnd() } };
+        public static Document Parse(string hlsl)
+        {
+            hlsl ??= "";
+            var errors = new Collector();
+            var parser = Parser(hlsl, errors, out var tokens);
+            var tree = parser.translationUnit();
+            return new Document(hlsl, tokens, tree, errors.Count);
+        }
 
+        public static List<Item> Split(string hlsl, out int parseErrors)
+        {
+            var document = Parse(hlsl);
+            parseErrors = document.Errors;
+            return Split(document);
+        }
+
+        public static List<Item> Split(Document document)
+        {
+            if (document.Errors != 0) return [new() { Kind = "raw", Text = document.Source }];
+
+            var items = new List<Item>();
+            foreach (var node in document.Root.externalItem())
+            {
+                var it = new Item { Node = node, StartLine = node.Start.Line - 1, Text = document.Text(node) };
+                if (node.ppLine() != null) it.Kind = "pp";
+                else if (node.functionDefinition() is { } fn)
+                {
+                    it.Kind = "func";
+                    it.Name = fn.IDENT().GetText();
+                }
+                else if (node.declaration()?.cbufferDecl() is { } cb)
+                {
+                    it.Kind = "cbuffer";
+                    it.Name = cb.IDENT().GetText();
+                    string slot = cb.registerSpec()?.registerSlot(0)?.GetText();
+                    if (slot != null && slot.StartsWith('b') && int.TryParse(slot.AsSpan(1), out int n))
+                        it.Register = n;
+                }
+                else if (node.declaration()?.structDecl() is { } structure)
+                {
+                    it.Kind = "struct";
+                    it.Name = structure.IDENT().GetText();
+                }
+                else if (node.SEMI() != null) it.Kind = "semi";
+                items.Add(it);
+            }
             return items;
         }
 
-        /// <summary>
-        /// Blank out fxc attribute lines (`[loop]`, `[unroll]`, `[branch]`) without
-        /// changing how many lines the text has, so every line number the parse
-        /// tree reports still indexes the original source.
-        /// </summary>
-        private static string MaskAttributes(string hlsl)
+        private sealed class Collector : BaseErrorListener, IAntlrErrorListener<int>
         {
-            if (hlsl.IndexOf('[') < 0) return hlsl;
-            var sb = new System.Text.StringBuilder(hlsl.Length);
-            int i = 0;
-            while (i < hlsl.Length)
-            {
-                int eol = hlsl.IndexOf('\n', i);
-                int end = eol < 0 ? hlsl.Length : eol;
-                string line = hlsl.Substring(i, end - i);
-                string trimmed = line.TrimStart();
-                if (trimmed.StartsWith("[", StringComparison.Ordinal) &&
-                    System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"^\[[A-Za-z_]\w*\]\s*$"))
-                {
-                    // Keep the width so token positions on later lines still line up.
-                    sb.Append(new string(' ', line.Length));
-                }
-                else sb.Append(line);
-                if (eol < 0) break;
-                sb.Append('\n');
-                i = eol + 1;
-            }
-            return sb.ToString();
-        }
-
-        /// <summary>Original source lines the item spans, trimmed of blank edges.</summary>
-        private static string Span(string[] lines, ParserRuleContext ctx)
-        {
-            int from = ctx.Start.Line - 1;
-            int to = Math.Min(ctx.Stop.Line, lines.Length) - 1;
-            // An item can share its last line with the next one only if the
-            // emitter packed two declarations onto one line; that never happens
-            // in practice, and if it did the extra text is a semicolon at worst.
-            var body = string.Join("\n", lines[from..(to + 1)]);
-            return body.TrimEnd('\n');
-        }
-
-        private static int ParseRegister(HlslParser.RegisterSpecContext ctx)
-        {
-            // `register(b3)` -- walk the tokens, not the spelling.
-            var m = System.Text.RegularExpressions.Regex.Match(
-                ctx?.GetText() ?? "", @"b(\d+)");
-            return m.Success ? int.Parse(m.Groups[1].Value) : -1;
-        }
-
-        private sealed class Collector : BaseErrorListener
-        {
-            private readonly List<string> _errs;
-            public Collector(List<string> errs) { _errs = errs; }
+            public int Count { get; private set; }
             public override void SyntaxError(System.IO.TextWriter output, IRecognizer recognizer,
-                                             IToken offendingSymbol, int line, int charPositionInLine,
-                                             string msg, RecognitionException e) =>
-                _errs.Add($"{line}:{charPositionInLine} {msg}");
+                IToken offendingSymbol, int line, int column, string msg, RecognitionException e) => Count++;
+            public void SyntaxError(System.IO.TextWriter output, IRecognizer recognizer,
+                int offendingSymbol, int line, int column, string msg, RecognitionException e) => Count++;
         }
     }
 }
