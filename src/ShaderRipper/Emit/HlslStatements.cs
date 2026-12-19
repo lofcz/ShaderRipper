@@ -1,0 +1,110 @@
+using Antlr4.Runtime;
+using Antlr4.Runtime.Tree;
+using H = ShaderRipper.HlslParser;
+using static ShaderRipper.Emit.TransformIR;
+
+namespace ShaderRipper.Emit;
+
+/// <summary>Lower the supported expressions from ANTLR, then edit only the exact
+/// token spans of matched assignments. Other statements and trivia stay in place.</summary>
+internal static class HlslStatements
+{
+    private static Expr Read(ParserRuleContext node)
+    {
+        while (node.ChildCount == 1 && node.GetChild(0) is ParserRuleContext child)
+            node = child;
+        switch (node)
+        {
+            case H.IdentifierExprContext v:
+                return new Ref(v.IDENT().GetText());
+            case H.LiteralContext n when n.Start.Type is H.INTCONSTANT or H.FLOATCONSTANT:
+                return new Number(n.Start.Text);
+            case H.ParenPrimaryContext p:
+                return Read(p.expression());
+            case H.FieldExprContext m:
+                return Member(Read(m.postfixExpression()), m.IDENT().GetText());
+            case H.IndexExprContext i:
+                return Index(Read(i.postfixExpression()), Read(i.expression()));
+            case H.UnaryOpExprContext u when u.Start.Type == H.MINUS && Read(u.unaryExpression()) is Number n:
+                return new Number("-" + n.Text);
+            case H.CallExprContext c when Read(c.postfixExpression()) is Ref { Lanes: "" } name:
+                return Call(name.Name, c.argumentList()?.assignmentExpression().Select(Read).ToArray() ?? []);
+            case H.CastExprContext c:
+                return Call(c.typeSpecifier().typeName().Start.Text, [Read(c.unaryExpression())]);
+            case H.AdditiveExpressionContext or H.MultiplicativeExpressionContext:
+                Expr left = Read((ParserRuleContext)node.GetChild(0));
+                for (int i = 1; i < node.ChildCount; i += 2)
+                {
+                    if (left == null || Read((ParserRuleContext)node.GetChild(i + 1)) is not Expr right)
+                        return null;
+                    left = ((ITerminalNode)node.GetChild(i)).Symbol.Type switch
+                    {
+                        H.PLUS => new Sum(left, right),
+                        H.STAR => new Product(left, right),
+                        _ => null
+                    };
+                }
+                return left;
+            default:
+                return null;
+        }
+    }
+
+    public static string Rewrite(string source, Action<Block> transform)
+    {
+        const string prefix = "void _body(){\n";
+        var doc = HlslTree.Parse(source);
+        int offset = 0;
+        if (doc.Errors != 0)
+        {
+            doc = HlslTree.Parse(prefix + source + "\n}");
+            if (doc.Errors != 0) return source;
+            offset = prefix.Length;
+        }
+
+        var arrays = new HashSet<string>();
+        var matrices = new HashSet<string>();
+        foreach (var d in doc.Nodes<H.VariableDeclaratorContext>())
+        {
+            string name = d.IDENT().GetText();
+            var type = (d.Parent as H.CbufferMemberContext)?.fullySpecifiedType()
+                    ?? (d.Parent.Parent as H.VariableDeclContext)?.fullySpecifiedType();
+            if (d.LBRACK().Length != 0) arrays.Add(name);
+            else if (type?.typeSpecifier().Start.Text is "float4x4" or "half4x4" or "matrix")
+                matrices.Add(name);
+        }
+
+        Write Lower(ParserRuleContext node)
+        {
+            if (node is not H.SimpleStmtContext s ||
+                s.simpleStatement().expression()?.assignmentExpression() is not [H.AssignExprContext a])
+                return null;
+            for (int i = node.Start.TokenIndex; i <= node.Stop.TokenIndex; i++)
+                if (doc.Tokens.Get(i).Type is H.LINE_COMMENT or H.BLOCK_COMMENT) return null;
+            return Assign(Read(a.unaryExpression()), Read(a.assignmentExpression()));
+        }
+
+        List<(int Start, int End, string Text)> edits = [];
+        foreach (var scope in doc.Nodes<H.CompoundStatementContext>())
+        {
+            // Include ppLine entries as barriers, even though they are not statements.
+            var nodes = scope.children.OfType<ParserRuleContext>().ToArray();
+            var block = new Block(nodes.Select(Lower).ToArray(), arrays, matrices);
+            transform(block);
+            foreach (var (index, text) in block.Changes)
+            {
+                var node = nodes[index];
+                edits.Add((node.Start.StartIndex - offset, node.Stop.StopIndex + 1 - offset, text));
+            }
+        }
+        if (edits.Count == 0) return source;
+        var result = new System.Text.StringBuilder(source.Length);
+        int pos = 0;
+        foreach (var (start, end, text) in edits.OrderBy(e => e.Start))
+        {
+            result.Append(source, pos, start - pos).Append(text);
+            pos = end;
+        }
+        return result.Append(source, pos, source.Length - pos).ToString();
+    }
+}

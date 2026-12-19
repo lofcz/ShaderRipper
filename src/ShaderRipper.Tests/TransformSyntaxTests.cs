@@ -1,0 +1,115 @@
+using Antlr4.Runtime;
+using NUnit.Framework;
+using ShaderRipper.Emit;
+
+namespace ShaderRipper.Tests;
+
+[TestFixture]
+public class TransformSyntaxTests
+{
+    private static GlslFlow.Block Glsl(string source)
+    {
+        var parser = new GlslParser(new CommonTokenStream(new GlslLexer(new AntlrInputStream("{" + source + "}"))));
+        var scope = parser.compoundStatement();
+        Assert.That(parser.NumberOfSyntaxErrors, Is.Zero);
+        return new GlslFlow.Block(scope);
+    }
+
+    [Test]
+    public void MappedColumnsAndTexturesRewriteByStatementIdentity()
+    {
+        var block = Glsl("""
+            vec4 r;
+            r = col[1]*vec4(v.y);
+            r = v.xxxx * col[0] + r;
+            r = r + col[2] * v.zzzz;
+            r = (col[3] + r);
+            uv.xy = ((coords.xy) * scale.xy) + scale.zw;
+            """);
+        string Map(string name) => name switch { "col" => "M", "scale" => "_Color_ST", _ => name };
+        var plan = GlslTransforms.Plan(block, Map, [], null, ["M"]);
+        var nodes = block.Context.statement();
+        Assert.That(plan.Replacements.ContainsKey(nodes[0]), Is.False);
+        Assert.That(plan.Replacements[nodes[1]], Is.Empty);
+        Assert.That(plan.Replacements[nodes[2]], Is.Empty);
+        Assert.That(plan.Replacements[nodes[3]], Is.Empty);
+        Assert.That(plan.Replacements[nodes[4]], Is.EqualTo("r = mul(M, float4(v.xyz, 1.0));"));
+        Assert.That(plan.Replacements[nodes[5]], Is.EqualTo("uv.xy = TRANSFORM_TEX(coords, _Color);"));
+        Assert.That(plan.UsedTransformTex, Is.True);
+        Assert.That(GlslTransforms.Plan(block, Map, ["M"], null, ["M"]).Replacements.Count, Is.EqualTo(1));
+        var blocked = nodes.Skip(2).ToHashSet();
+        Assert.That(GlslTransforms.Plan(block, Map, [], blocked, ["M"]).Replacements, Is.Empty);
+    }
+
+    [Test]
+    public void ProductsPreserveCommentsAndUseProjectedLanes()
+    {
+        const string input = """
+            float4x4 M;
+            void f() {
+                r.yw=M[0].xy*v.xx; // keep
+                /* middle */ r.yw = (r.yw) + (M[1].xy * v.yy);
+                r.yw = v.zz * M[2].xy + r.yw;
+                r.yw = M[3].xy * v.ww + r.yw; // tail
+            }
+            """;
+        var text = MatrixChain.FoldText(input, false);
+        Assert.That(text, Does.Contain("r.yw = mul(M, v).xy; // tail"));
+        Assert.That(text, Does.Contain("// keep").And.Contain("/* middle */"));
+        Assert.That(HlslTree.Parse(text).Errors, Is.Zero);
+        Assert.That(MatrixChain.FoldText(text, true), Is.EqualTo(text));
+    }
+
+    [TestCase("if (c) r=x;")]
+    [TestCase("outValue = r;")]
+    [TestCase("r.xy += v.xy;")]
+    [TestCase("#if ENABLE\n#endif")]
+    [TestCase("f(r);")]
+    public void NoFoldAcrossBarriers(string barrier)
+    {
+        string input = $"float4x4 M; void f() {{ r = M[0] * v.xxxx;\n{barrier}\nr = M[1] * v.yyyy + r; }}";
+        Assert.That(MatrixChain.FoldText(input, true), Is.EqualTo(input));
+    }
+
+    [TestCase("r = M[0]*v.x; r = M[1]*r.y+r;")]
+    [TestCase("r = M[0]*v.x; r = M[0]*v.y+r;")]
+    [TestCase("r = M[0]*v.x; r = M[1]*v.xyzw+r;")]
+    [TestCase("r = M[0]*v.x; r = M[1]*v.y-r;")]
+    [TestCase("r = M[0]*v.x; r = M[i++]*v.y+r;")]
+    [TestCase("r = M[0]*v.x; r = M[1]*v.y+/*retain*/r;")]
+    [TestCase("r = M[0]*v.x; s = M[1]*v.y+r; y=r.x;")]
+    [TestCase("r = M[0]*v.x; s = M[1]*v.y+r; r.yzw=v.yzw; y=r.x;")]
+    [TestCase("r.x=dot(r.xyz,M[0].xyz); r.y=dot(r.xyz,M[1].xyz); r.z=dot(r.xyz,M[2].xyz);")]
+    public void AliasesUnknownWritesOrLiveIntermediatesAreRetained(string body)
+    {
+        string input = $"float4x4 M; void f() {{ {body} }}";
+        Assert.That(MatrixChain.FoldText(input, true), Is.EqualTo(input));
+    }
+
+    [Test]
+    public void ObjectToClipRequiresMacrosAndDeadWorldPosition()
+    {
+        const string body = """
+            w = unity_ObjectToWorld[0] * p.x;
+            w = unity_ObjectToWorld[1] * p.y + w;
+            w = unity_ObjectToWorld[2] * p.z + w;
+            w = unity_ObjectToWorld[3] + w;
+            o = unity_MatrixVP[0] * w.x;
+            o = unity_MatrixVP[1] * w.y + o;
+            o = unity_MatrixVP[2] * w.z + o;
+            o = unity_MatrixVP[3] * w.w + o;
+            """;
+        var dead = body + "\nw=v;";
+        Assert.That(MatrixChain.FoldText(dead, true), Does.Contain("o = UnityObjectToClipPos(p.xyz);"));
+        Assert.That(MatrixChain.FoldText(dead, false), Does.Contain("o = mul(unity_MatrixVP, w);"));
+        Assert.That(MatrixChain.FoldText(body + "\ny=w.x;", true), Does.Not.Contain("UnityObjectToClipPos"));
+    }
+
+    [TestCase("r.xy = uv.yx * _A_ST.xy + _A_ST.zw;")]
+    [TestCase("r.xy = uv.xy * _A_ST.xy + _B_ST.zw;")]
+    [TestCase("r.xy = uv.xy * _A_ST.xy - _A_ST.zw;")]
+    [TestCase("r.xy = uv.xy * _A_ST.xy + _A_ST.wz;")]
+    [TestCase("r.xy = foo(uv.xy) * _A_ST.xy + _A_ST.zw;")]
+    public void TextureMacroRequiresItsExactOperands(string source) =>
+        Assert.That(TransformTexChain.Fold([source]), Is.Null);
+}
