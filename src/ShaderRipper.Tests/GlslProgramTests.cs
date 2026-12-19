@@ -126,8 +126,81 @@ public class GlslProgramTests
             .And.Contain("coordinates = v.coordinates;").And.Not.Contain("v.coordinates[2]")
             .And.Contain("float2 texels[2] : TEXCOORD0;").And.Contain("float4 tint : TEXCOORD2;")
             .And.Contain("o.texels = texels;").And.Contain("float2 texels[2] = stage_in.texels;")
-            .And.Contain("float4 colors[2] : SV_Target1;").And.Contain("float4 extra : SV_Target3;")
-            .And.Contain("_fo.colors = colors;"));
+            .And.Contain("float2 texels[2] = { (float2)0, (float2)0 };")
+            .And.Contain("float4 _sri_target1 : SV_Target1;").And.Contain("float4 extra : SV_Target3;")
+            .And.Contain("float4 _sri_target2 : SV_Target2;")
+            .And.Contain("_fo._sri_target1 = colors[0];").And.Contain("_fo._sri_target2 = colors[1];"));
+    }
+
+    [Test]
+    public void ImplicitTargetsAvoidReservedAndArraySlots()
+    {
+        string text = Program("""
+            #ifdef FRAGMENT
+            out vec4 colors[2];
+            out vec4 extra;
+            layout(location=0) out vec4 _sri_target1;
+            void main() { colors[0]=vec4(0); colors[1]=vec4(1); extra=vec4(2); _sri_target1=vec4(3); }
+            #endif
+            """);
+        Assert.That(text, Does.Contain("float4 _sri_target1 : SV_Target0;")
+            .And.Contain("_fo._sri_target1_ = colors[0];").And.Contain("_fo._sri_target2 = colors[1];")
+            .And.Contain("float4 extra : SV_Target3;").And.Not.Contain("(float4[2])0"));
+    }
+
+    [Test]
+    public void CollidingTargetRangesAreRejected()
+    {
+        Assert.Throws<NotSupportedException>(() => GlslTranslator.Translate("""
+            #ifdef FRAGMENT
+            layout(location=0) out vec4 colors[2];
+            layout(location=1) out vec4 extra;
+            void main() { colors[0]=vec4(0); colors[1]=vec4(1); extra=vec4(2); }
+            #endif
+            """));
+    }
+
+    [Test]
+    public void LocationAliasesDoNotCollideWithUnusedVertexOutputNames()
+    {
+        string text = Program("""
+            #ifdef VERTEX
+            layout(location=0) out vec4 one;
+            layout(location=1) out vec4 two;
+            void main() { one=vec4(0); two=vec4(1); gl_Position=vec4(1); }
+            #endif
+            #ifdef FRAGMENT
+            layout(location=0) in vec4 two;
+            out vec4 result;
+            void main() { result=two; }
+            #endif
+            """);
+        Once(text, "float4 two : TEXCOORD1;");
+        Assert.That(text, Does.Contain("float4 two : TEXCOORD0;")
+            .And.Contain("float4 _sri_unused1 : TEXCOORD1;").And.Contain("float4 two = stage_in.two;"));
+    }
+
+    [Test]
+    public void ArrayAndMatrixVaryingsAdvanceByColumnsWithInterpolationIntact()
+    {
+        string text = Program("""
+            #ifdef VERTEX
+            flat out int ids[2];
+            out mat3 basis[2];
+            sample out vec2 uv;
+            void main() { ids[0]=1; ids[1]=2; uv=vec2(0); gl_Position=vec4(1); }
+            #endif
+            #ifdef FRAGMENT
+            sample in vec2 uv;
+            flat in int ids[2];
+            in mat3 basis[2];
+            out vec4 result;
+            void main() { result=vec4(uv, float(ids[1]), basis[1][0].x); }
+            #endif
+            """);
+        Assert.That(text, Does.Contain("nointerpolation int ids[2] : TEXCOORD0;")
+            .And.Contain("float3x3 basis[2] : TEXCOORD2;").And.Contain("sample float2 uv : TEXCOORD8;")
+            .And.Contain("float3x3 basis[2] = { (float3x3)0, (float3x3)0 };"));
     }
 
     [Test]

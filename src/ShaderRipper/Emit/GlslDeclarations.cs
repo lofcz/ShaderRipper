@@ -146,7 +146,7 @@ internal sealed partial class GlslTranslator
                     break;
                 case G.OUT when !_vertex:
                     int slot = name.StartsWith('o') && int.TryParse(name.AsSpan(1), out var target)
-                        ? target : _outs.Count;
+                        ? target : -1;
                     _outs.Add(new Target(field, location ?? slot));
                     location += SlotCount(field);
                     break;

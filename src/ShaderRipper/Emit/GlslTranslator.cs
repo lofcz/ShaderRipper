@@ -550,7 +550,7 @@ namespace ShaderRipper.Emit
                        "    return o;\n}";
             if (mrt)
                 return "{\n    _frag_out _fo;\n" +
-                       string.Concat(_outs.Select(o => $"    _fo.{o.Field.Name} = {o.Field.Name};\n")) +
+                       TargetAssignments() +
                        "    return _fo;\n}";
             return $"return {(_vertex || _outs.Count == 0 ? "o0" : _outs[0].Field.Name)};";
         }

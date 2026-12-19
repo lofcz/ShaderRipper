@@ -15,6 +15,7 @@ internal sealed partial class GlslTranslator
     private readonly List<Target> _outs = [];
     private readonly List<Varying> _varyings = [];
     private List<Varying> _signature;
+    private IReadOnlySet<int> _linkedSlots;
     private int _texcoord;
 
     private bool HasVaryings => _varyings.Count != 0;
@@ -36,7 +37,19 @@ internal sealed partial class GlslTranslator
             signature[index] = input with { Semantic = output.Semantic };
         }
         // Unused outputs still occupy a slot in the packed D3D signature.
+        // A linked input may reuse the source name of an unused output at
+        // another location. Rename only that padding field in the input struct.
+        var names = _varyings.Select(v => v.Field.Name).ToHashSet(StringComparer.Ordinal);
+        for (int i = 0; i < signature.Count; ++i)
+        {
+            var unused = signature[i];
+            if (used.Contains(i) || names.Add(unused.Field.Name)) continue;
+            string alias = "_sri_unused" + i;
+            while (!names.Add(alias)) alias += "_";
+            signature[i] = unused with { Field = unused.Field with { Name = alias } };
+        }
         _signature = signature;
+        _linkedSlots = used;
     }
 
     private static string Interpolation(G.FullySpecifiedTypeContext type)
@@ -57,7 +70,13 @@ internal sealed partial class GlslTranslator
 
     private static int SlotCount(Variable field)
     {
-        int count = field.Type switch { "float4x4" => 4, "float3x3" => 3, "float2x2" => 2, _ => 1 };
+        int count = field.Type switch
+        {
+            "float4x4" or "float4x3" or "float4x2" => 4,
+            "float3x4" or "float3x3" or "float3x2" => 3,
+            "float2x4" or "float2x3" or "float2x2" => 2,
+            _ => 1
+        };
         foreach (var bound in field.Shape)
         {
             if (bound.Length is not > 0) throw new NotSupportedException($"Unknown interface extent on {field.Name}.");
@@ -80,11 +99,65 @@ internal sealed partial class GlslTranslator
         return "TEXCOORD" + start;
     }
 
-    private static string InitialValue(Variable field) => field.Shape.Length == 0 ? "0.0" :
-        $"({field.Type}{field.Dimensions})0";
+    private static string InitialValue(Variable field)
+    {
+        if (field.Shape.Length == 0) return "0.0";
+        // HLSL array casts from scalar zero are not portable. Emit one typed
+        // zero per element, nesting the braces in declarator order.
+        if (SlotCount(field) > 32)
+            throw new NotSupportedException($"Interface array exceeds the D3D register limit: {field.Name}.");
+        string value = $"({field.Type})0";
+        foreach (var bound in field.Shape.Reverse())
+            value = "{ " + string.Join(", ", Enumerable.Repeat(value, bound.Length.Value)) + " }";
+        return value;
+    }
+
+    private void AllocateTargets()
+    {
+        // Bind named and explicit outputs first, even when declared after an
+        // implicit output. Each array needs a contiguous range of targets.
+        var occupied = new bool[8]; // D3D11 simultaneous render targets.
+        foreach (int i in Enumerable.Range(0, _outs.Count).OrderBy(i => _outs[i].Slot < 0))
+        {
+            var (field, slot) = _outs[i];
+            int width = SlotCount(field), last = occupied.Length - width;
+            if (slot < 0)
+                for (slot = 0; slot <= last && occupied.AsSpan(slot, width).Contains(true); ++slot) { }
+            if (slot > last || occupied.AsSpan(slot, width).Contains(true))
+                throw new NotSupportedException($"Overlapping or out-of-range fragment output {field.Name}.");
+            occupied.AsSpan(slot, width).Fill(true);
+            _outs[i] = new Target(field, slot);
+        }
+    }
+
+    // Some HLSL backends assign every element of an SV_Target array to
+    // the same location. Keep indexing local and expose one semantic per leaf.
+    private IEnumerable<(string Type, string Name, string Source, int Slot)> TargetFields()
+    {
+        foreach (var (field, slot) in _outs)
+        {
+            if (field.Shape.Length == 0)
+            {
+                yield return (field.Type, field.Name, field.Name, slot);
+                continue;
+            }
+            if (field.Shape is not [{ Length: int count }])
+                throw new NotSupportedException($"Invalid fragment output shape on {field.Name}.");
+            for (int i = 0; i < count; ++i)
+            {
+                string name = "_sri_target" + (slot + i);
+                while (_outs.Any(output => output.Field.Name == name)) name += "_";
+                yield return (field.Type, name, $"{field.Name}[{i}]", slot + i);
+            }
+        }
+    }
+
+    private string TargetAssignments() => string.Concat(TargetFields().Select(
+        field => $"    _fo.{field.Name} = {field.Source};\n"));
 
     private void EmitInterfaces()
     {
+        if (!_vertex) AllocateTargets();
         if (_vertex && _ins.Count != 0)
         {
             _prelude.Append("struct appdata\n{\n");
@@ -105,8 +178,8 @@ internal sealed partial class GlslTranslator
         }
         if (!MultipleTargets) return;
         _prelude.Append("struct _frag_out\n{\n");
-        foreach (var (field, slot) in _outs)
-            _prelude.Append($"    {field.Declaration} : SV_Target{slot};\n");
+        foreach (var (type, name, _, slot) in TargetFields())
+            _prelude.Append($"    {type} {name} : SV_Target{slot};\n");
         _prelude.Append("};\n\n");
     }
 }
