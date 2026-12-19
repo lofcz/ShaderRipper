@@ -135,7 +135,7 @@ namespace ShaderRipper.Ast
     /// A whole disassembly, as the grammar sees it.
     ///
     /// This is the project's only program representation: there is no
-    /// hand-written text scanner anywhere in it.  <see cref="Read"/> parses with
+    /// hand-written text scanner anywhere in it.  <see cref="Read(string)"/> parses with
     /// SLL prediction first (the disassembly is machine-written; a mis-guess
     /// raises and the parse is retried with full LL), then walks the tree once to
     /// fill the typed nodes below.

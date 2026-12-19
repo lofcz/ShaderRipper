@@ -18,7 +18,7 @@ namespace ShaderRipper.Emit
     ///
     /// The output keeps the same register-level, compilable style as the DXBC side.
     /// </summary>
-    internal sealed class GlslTranslator
+    internal sealed partial class GlslTranslator
     {
         public sealed class Result
         {
@@ -30,10 +30,6 @@ namespace ShaderRipper.Emit
 
         private readonly string _src;
         private readonly bool _vertex;
-        private readonly StringBuilder _sb = new();
-        private readonly Result _r = new();
-        private readonly List<(string type, string name)> _uniforms = new();
-        private readonly HashSet<string> _samplers = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _samplerKind = new(StringComparer.Ordinal);
         private readonly HashSet<string> _matrixColumns = new(StringComparer.Ordinal);
         private readonly HashSet<string> _packedMatrixArrays = new(StringComparer.Ordinal);
@@ -145,10 +141,16 @@ namespace ShaderRipper.Emit
             "_LightPositionRange", "_LightProjectionParams", "_LightShadowData",
             "_LightSplitsNear", "_LightSplitsFar",
             "unity_DynamicLightmap_HDR",
+            // Lighting, shadow and fog declarations in UnityShaderVariables.cginc.
+            "_WorldSpaceLightPos0", "unity_4LightPosX0", "unity_4LightPosY0", "unity_4LightPosZ0",
+            "unity_4LightAtten0", "unity_LightColor", "unity_LightPosition", "unity_LightAtten",
+            "unity_SpotDirection", "unity_OcclusionMaskSelector", "unity_ShadowSplitSpheres",
+            "unity_ShadowSplitSqRadii", "unity_LightShadowBias", "unity_ShadowFadeCenterAndType",
+            "unity_FogColor", "unity_FogParams", "unity_CameraWorldClipPlanes",
             // per-frame scalars and vectors
             "_Time", "_SinTime", "_CosTime", "_DeltaTime",
             "_ProjectionParams", "_ScreenParams", "_ZBufferParams", "_OrthoParams",
-            "_WorldSpaceCameraPos",
+            "_WorldSpaceCameraPos", "unity_DeltaTime", "unity_OrthoParams",
             // UnityPerFrame (UnityShaderVariables.cginc, unconditional inside the
             // block).  `unity_StereoEyeIndex` is the one member the file guards,
             // but it guards it with USING_STEREO_MATRICES -- the branch that turns
@@ -189,9 +191,6 @@ namespace ShaderRipper.Emit
 
         private readonly List<(string type, string name)> _ins = new();
         private readonly List<(string type, string name)> _outs = new();
-        private readonly List<string> _locals = new();
-        private readonly List<string> _buffers = new();
-
         /// <summary>
         /// Interpolators this stage writes (vertex) or reads (fragment).
         ///
@@ -215,12 +214,6 @@ namespace ShaderRipper.Emit
         private readonly HashSet<string> _props;
 
         /// <summary>
-        /// Engine-owned uniforms this stage reads, so the merged file can pull them
-        /// in through `UnityCG.cginc` instead of declaring dead copies.
-        /// </summary>
-        private readonly List<string> _engineNames = new();
-
-        /// <summary>
         /// This stage's body calls <c>TRANSFORM_TEX</c>, so the merged file has to
         /// define the macro.  See <see cref="TransformTexChain"/>.
         /// </summary>
@@ -233,21 +226,6 @@ namespace ShaderRipper.Emit
         /// </summary>
         internal bool _usedClipPos;
 
-        /// <summary>
-        /// name -> HLSL type for every material property the payload declares, in
-        /// first-seen order.
-        ///
-        /// The merged file emits this as ONE <c>UnityPerMaterial</c> block: a block per
-        /// stage would define the shared names twice, and one built from the vertex
-        /// stage alone leaves the fragment's properties undeclared.
-        ///
-        /// Per <see cref="Translate(string,ICollection{string})"/> call, not static: the two stages of one payload
-        /// share it, two payloads must not -- a static made the content of a shader
-        /// exported with <c>--jobs</c> depend on its neighbour.
-        /// </summary>
-        private readonly Dictionary<string, string> _materialUnion;
-
-        /// <summary>Semantic to bind an interpolator to, in the order they appear.</summary>
         /// <summary>
         /// The varying's interpolator semantic.
         ///
@@ -286,13 +264,11 @@ namespace ShaderRipper.Emit
         /// </summary>
         private readonly HashSet<string> _usedNames = new(StringComparer.Ordinal);
 
-        private GlslTranslator(string src, GlslSource.Stage stage, HashSet<string> props,
-                               Dictionary<string, string> materialUnion)
+        private GlslTranslator(string src, GlslSource.Stage stage, HashSet<string> props)
         {
             _src = src;
             _vertex = stage.Vertex;
             _props = props ?? new HashSet<string>(StringComparer.Ordinal);
-            _materialUnion = materialUnion;
             Read(stage.Syntax);
         }
 
@@ -303,6 +279,7 @@ namespace ShaderRipper.Emit
             if (node is GlslParser.IdentifierContext id)
             {
                 string symbol = id.IDENT().GetText();
+                if (GlslBindings.IsLocal(node, symbol)) return;
                 _usedNames.Add(symbol);
                 if (Identifier(symbol) is string mapped) _usedNames.Add(mapped);
                 return;
@@ -326,344 +303,19 @@ namespace ShaderRipper.Emit
             ["unity_ProbeVolumeSH"] = "Texture3D",
         };
 
-        /// <summary>
-        /// Translate a whole payload: both stages into one HLSL block, which is
-        /// what a ShaderLab Pass holds.
-        ///
-        /// The two stages share a scope in the input (they are separate
-        /// translation units guarded by `#ifdef`), so the merge has to deal with
-        /// two things: duplicated globals (`u_xlat0` is declared once per stage)
-        /// and two entry points.  Globals are emitted once by first occurrence,
-        /// and the entry points become `vert` / `frag` — the names the ShaderLab
-        /// wrapper's pragmas refer to.
-        /// </summary>
         public static Result Translate(string glsl, ICollection<string> properties = null) =>
             Translate(new GlslSource(glsl), properties);
 
         internal static Result Translate(GlslSource source, ICollection<string> properties)
         {
-            var r = new Result();
-            var globals = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var functions = new List<string>();
-            var props = properties == null
-                ? null
-                : new HashSet<string>(properties, StringComparer.Ordinal);
-            var engineNames = new List<string>();
-            // One union per payload, shared by its stages and by nothing else.
-            var materialUnion = new Dictionary<string, string>(StringComparer.Ordinal);
-            var probes = new HashSet<string>(StringComparer.Ordinal);
-            bool usesTransformTex = false;
-            bool usesClipPos = false;
-            var synthNeeded = new SortedSet<string>(StringComparer.Ordinal);
-
-            GlslTranslator vertexStage = null;
-            r.ParseErrors = source.Errors;
-            if (source.Errors > 0 || source.Stages.Count == 0) return r;
-            foreach (var stage in source.Stages)
-            {
-                bool vertex = stage.Vertex;
-                var t = new GlslTranslator(source.Text, stage, props, materialUnion);
-                if (!vertex && vertexStage != null)
-                {
-                    t._varyingOut.AddRange(vertexStage._varyingOut);
-                    t._depth.Varyings.UnionWith(vertexStage._depth.Varyings);
-                }
-                r.ParseErrors += t._r.ParseErrors;
-                if (t._r.ParseErrors > 0) continue;
-                r.Todo += t._r.Todo;
-                r.Missing.AddRange(t._r.Missing);
-
-                var (g, fn) = t.Split();
-                if (vertex) vertexStage = t;
-                synthNeeded.UnionWith(t._synthHelpers);
-                // `_engineNames` is filled while the body is emitted, so it is read
-                // after Split() -- reading it before would always see an empty list
-                // and drop the include line.
-                engineNames.AddRange(t._engineNames);
-                probes.UnionWith(ProbeVolume.Keys.Where(t._usedNames.Contains));
-                usesTransformTex |= t._usedTransformTex;
-                usesClipPos |= t._usedClipPos;
-                // A struct's members are not free-standing globals: the vertex
-                // stage's `vs_out` and the fragment stage's `vs_in` deliberately
-                // carry the same field lines, so deduplicating them by text empties
-                // whichever struct comes second.  The same applies to a struct
-                // declaration itself -- `vs_out` and `vs_in` differ, but `appdata`
-                // appears in both stages.
-                int structDepth = 0;
-                foreach (var line in g)
-                {
-                    string key = line.Trim();
-                    bool structural = key.Length == 0 || key is "{" or "}" or "};"
-                                      || key.StartsWith("#", StringComparison.Ordinal);
-
-                    // A block body (struct OR cbuffer) must never be deduplicated:
-                    // the vertex and fragment stages each declare their own
-                    // `appdata` / `UnityPerMaterial`, and dropping the repeated
-                    // header line leaves an orphan `{ ... };` that does not parse.
-                    bool opensBlock = key.StartsWith("struct ", StringComparison.Ordinal)
-                                      || key.StartsWith("cbuffer ", StringComparison.Ordinal);
-                    if (structDepth > 0 || opensBlock
-                        || (key == "{" && (IsStructName(globals) || IsCbufferName(globals)
-                                           || IsFunctionHead(globals))))
-                    {
-                        globals.Add(line);
-                        if (key == "{") structDepth++;
-                        else if (structDepth > 0 && key is "}" or "};") structDepth--;
-                        continue;
-                    }
-
-                    if (!structural && !seen.Add(key)) continue;
-                    globals.Add(line);
-                }
-                functions.Add(fn);
-            }
-
-            // Both stages declare their own uniform blocks, and each stage numbers
-            // its bindings from b0.  In one HLSL file that is both a redefinition
-            // (`cbuffer UnityPerMaterial` twice) and a register collision (the
-            // vertex `UnityPerDraw` and a fragment-only block both at b0) -- fxc
-            // rejects the file before it reads a single statement.
-            //
-            // When the include is emitted it also declares the engine blocks
-            // (`UnityPerDraw` with `unity_ObjectToWorld` inside), so a payload
-            // member the include provides is a redefinition of the include's copy
-            // and has to leave the block.
-            //
-            // The drop is a WHITELIST, not "any engine-looking name": the include
-            // declares the stereo matrices only under `USING_STEREO_MATRICES` and
-            // URP-only names (`unity_LightData`) not at all, and dropping those
-            // left the name undeclared.  Only names verified unconditional in
-            // `UnityShaderVariables.cginc` / `UnityLightingCommon.cginc` go.
-            bool includeEmitted = probes.Count > 0 || engineNames.Count > 0 || usesTransformTex || usesClipPos;
-            Func<string, bool> provided = name => includeEmitted && (IncludeDeclared.Contains(name) || probes.Contains(name));
-            MergeCbufferBlocks(globals, materialUnion, provided, includeEmitted, out bool payloadMaterial);
-
-            var sb = new StringBuilder();
-            sb.Append("// translated from GLSL by ShaderRipper\n");
-            sb.Append("// grammar -> statements -> HLSL, register level\n\n");
-            // The engine's own globals (`unity_ObjectToWorld`, `_ScreenParams`,
-            // `_Time`) are declared by Unity's CGIncludes and filled by the engine
-            // under those names.  A private copy would compile and read zero, so the
-            // include goes first -- once, at file scope, before any struct or entry
-            // point.
-            if (includeEmitted)
-                sb.Append("#include \"UnityCG.cginc\"\n\n");
-            // Unity can enable LPPV through tier settings even if the stripped
-            // GLSL contains no keyword. Follow the actual include's decision.
-            if (probes.Count > 0)
-            {
-                sb.Append("#if !UNITY_LIGHT_PROBE_PROXY_VOLUME\n");
-                foreach (var (name, type) in ProbeVolume)
-                    if (probes.Contains(name)) sb.Append(type).Append(' ').Append(name).Append(";\n");
-                if (probes.Contains("unity_ProbeVolumeSH"))
-                    sb.Append("SamplerState samplerunity_ProbeVolumeSH;\n");
-                sb.Append("#endif\n");
-            }
-            // One `UnityPerMaterial` for the whole file, built from both stages'
-            // property sets.  This is the buffer Unity fills from the Material; a
-            // plain global of the same name compiles and reads zero, which is what
-            // made every GLSL-route sprite fully transparent.  When the payload
-            // declares the block itself, its members were folded in above and a
-            // second block would be a redefinition.
-            // Properties are declared as plain globals, not as one
-            // `cbuffer UnityPerMaterial`.
-            //
-            // A cbuffer has to agree with the runtime on the container's name, its
-            // register and its member layout, and every one of those is a chance to
-            // be silently wrong: a block fxc placed in a slot the Material does not
-            // fill, a `packoffset` derived from declaration order that differs from
-            // the layout Unity recorded, and the whole thing reads zero while the
-            // shader still compiles.  That is exactly what a Material drawn fully
-            // transparent looks like, and it is what the cbuffer spelling of this
-            // file produced in testing.
-            //
-            // A plain global has none of those degrees of freedom: Unity uploads a
-            // ShaderLab property to a global of the same name, whatever container
-            // the compiler ends up placing it in.  That is the spelling the
-            // hand-written HLSL for this same shader uses, and the one that renders.
-            if (materialUnion.Count > 0 && !payloadMaterial)
-            {
-                foreach (var (name, type) in materialUnion)
-                    sb.Append(type).Append(' ').Append(name).Append(";\n");
-                sb.Append('\n');
-            }
-            // The synthesized _sri_* helpers go out ONCE per file, before any
-            // payload code that calls them -- including the payload's own helper
-            // functions, which sit in `globals`.
-            foreach (string h in synthNeeded)
-                if (SynthHelperText.TryGetValue(h, out string helperText))
-                    sb.Append(helperText);
-                else if (TextureShapes.TryGetValue(h, out var shape))
-                    sb.Append(TextureSizeHelper(h, shape));
-            foreach (var line in globals) sb.Append(line).Append('\n');
-            sb.Append('\n');
-            foreach (var fn in functions) sb.Append(fn).Append('\n');
-            r.Hlsl = sb.ToString();
-            return r;
-        }
-
-        /// <summary>Separate the global declarations from the entry point.</summary>
-        private (List<string> globals, string function) Split()
-        {
-            string text = Emit();
-            var lines = text.Split('\n').ToList();
-
-            // The entry point's return type varies (a bare `float4` when the stage
-            // has no interpolators, a struct when it does), so the signature is
-            // located by its name rather than by a hard-coded prefix.
-            int at = lines.FindIndex(l => EntryRx.IsMatch(l));
-            if (at < 0) return (lines, "");
-
-            var globals = lines.Take(at).ToList();
-            var fn = lines.Skip(at).ToList();
-            fn[0] = EntryRx.Replace(fn[0], m => m.Groups[1].Value + (_vertex ? "vert(" : "frag("));
-            return (globals, string.Join('\n', fn));
-        }
-
-        private static readonly System.Text.RegularExpressions.Regex EntryRx =
-            new(@"^(\s*(?:float4|vs_out|frag_out|\w+)\s+)main\(",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        /// <summary>Does the last global line open a struct body?</summary>
-        private static bool IsStructName(List<string> globals) =>
-            globals.Count > 0 && globals[^1].TrimStart().StartsWith("struct ", StringComparison.Ordinal);
-
-        /// <summary>Does the last global line open a cbuffer body?</summary>
-        private static bool IsCbufferName(List<string> globals) =>
-            globals.Count > 0 && globals[^1].TrimStart().StartsWith("cbuffer ", StringComparison.Ordinal);
-
-        /// <summary>
-        /// Does the last global line end a function signature?  Its body is a
-        /// block for the cross-stage dedup above: two synthesized overloads share
-        /// identical statement lines, and the line dedup would silently delete
-        /// the second overload's `return` -- an HLSL function without a return
-        /// statement where one is required is a syntax error.
-        /// </summary>
-        private static bool IsFunctionHead(List<string> globals)
-        {
-            if (globals.Count == 0) return false;
-            string t = globals[^1].Trim();
-            return t.Contains('(') && t.EndsWith(")", StringComparison.Ordinal) &&
-                   !t.EndsWith(";", StringComparison.Ordinal) &&
-                   !t.StartsWith("#", StringComparison.Ordinal);
-        }
-
-        private static readonly System.Text.RegularExpressions.Regex CbHeaderRx =
-            new(@"^cbuffer\s+([A-Za-z_]\w*)\s*(:.*)?$",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-        private static readonly System.Text.RegularExpressions.Regex CbRegisterRx =
-            new(@"register\(b(\d+)\)", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        /// <summary>
-        /// Merge same-named <c>cbuffer</c> blocks in a merged globals list, then
-        /// renumber the surviving registers.
-        ///
-        /// A GLSL payload is two translation units; each declares the engine
-        /// blocks it uses and numbers its own bindings from b0.  In one file that
-        /// is both a redefinition and a register collision.  The first header
-        /// wins, the members are a first-seen union across every block of that
-        /// name, and property-driven members the payload block lacks are folded
-        /// in from <paramref name="materialUnion"/>.  If the payload declares the
-        /// block itself, the caller skips its standalone property block.
-        /// </summary>
-        private static void MergeCbufferBlocks(List<string> globals,
-            Dictionary<string, string> materialUnion, Func<string, bool> provided,
-            bool includeEmitted, out bool payloadMaterial)
-        {
-            payloadMaterial = false;
-            var blocks = new List<(string name, int start, int end)>();
-            for (int i = 0; i < globals.Count; i++)
-            {
-                var m = CbHeaderRx.Match(globals[i].TrimStart());
-                if (!m.Success) continue;
-                int depth = 0, j = i + 1;
-                for (; j < globals.Count; j++)
-                {
-                    string t = globals[j].Trim();
-                    if (t == "{") depth++;
-                    else if (t.StartsWith("}", StringComparison.Ordinal))
-                    {
-                        if (--depth <= 0) break;
-                    }
-                }
-                blocks.Add((m.Groups[1].Value, i, Math.Min(j, globals.Count - 1)));
-                i = j;
-            }
-            payloadMaterial = blocks.Any(b => b.name == "UnityPerMaterial");
-            if (blocks.Count == 0) return;
-
-            var kept = new HashSet<string>(StringComparer.Ordinal);
-            var outp = new List<string>(globals.Count);
-            int idx = 0;
-            foreach (var (name, start, end) in blocks)
-            {
-                for (; idx < start; idx++) outp.Add(globals[idx]);
-                idx = end + 1;
-                if (!kept.Add(name)) continue;   // duplicate block: drop entirely
-                var members = new List<string>();
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var b in blocks.Where(b => b.name == name))
-                    for (int k = b.start + 1; k < b.end; k++)
-                    {
-                        string t = globals[k].Trim();
-                        if (t.Length == 0 || t == "{" || t.StartsWith("}", StringComparison.Ordinal)) continue;
-                        string key = MemberKey(t);
-                        // An engine-uploaded member the include chain declares is a
-                        // redefinition of the include's copy inside its own
-                        // `UnityPerDraw`; the body reference resolves there.
-                        if (provided != null && provided(key)) continue;
-                        if (!seen.Add(key)) continue;
-                        members.Add("    " + t);
-                    }
-                if (name == "UnityPerMaterial" && materialUnion != null)
-                    foreach (var (pname, ptype) in materialUnion)
-                    {
-                        if (!seen.Add(pname)) continue;
-                        members.Add($"    {ptype} {pname};");
-                    }
-                if (includeEmitted && IncludeCbufferNames.Contains(name))
-                {
-                    // The include declares this cbuffer by NAME, so keeping any
-                    // spelling of the block is "Duplicate constant buffer
-                    // declaration".  Members the include does not provide (URP
-                    // uploads like `unity_LightData`) survive as plain globals --
-                    // nothing fills them on this route, but it is the only form
-                    // that compiles without URP's include chain.
-                    if (members.Count > 0) outp.AddRange(members);
-                    continue;
-                }
-                if (members.Count == 0) continue;   // every member went to the include
-                outp.Add(globals[start]);           // first header verbatim, renumbered below
-                outp.Add("{");
-                outp.AddRange(members);
-                outp.Add("};");
-            }
-            for (; idx < globals.Count; idx++) outp.Add(globals[idx]);
-            globals.Clear();
-            globals.AddRange(outp);
-
-            // Renumber: every stage numbered from b0, so the merged file can hold
-            // two blocks claiming one slot.  Sequential in first-occurrence order
-            // is as good a layout as any -- Unity rebinds when it compiles the
-            // pass, and the old numbers carried no meaning across stages anyway.
-            int reg = 0;
-            for (int i = 0; i < globals.Count; i++)
-            {
-                if (!CbHeaderRx.IsMatch(globals[i].TrimStart())) continue;
-                if (CbRegisterRx.IsMatch(globals[i]))
-                    globals[i] = CbRegisterRx.Replace(globals[i], $"register(b{reg++})");
-            }
-        }
-
-        /// <summary>The declared name of one cbuffer member line.</summary>
-        private static string MemberKey(string decl)
-        {
-            decl = decl.Trim().TrimEnd(';').Trim();
-            int br = decl.IndexOf('[');
-            if (br >= 0) decl = decl[..br];
-            int sp = decl.LastIndexOf(' ');
-            return sp >= 0 ? decl[(sp + 1)..].Trim() : decl;
+            var result = new Result { ParseErrors = source.Errors };
+            if (source.Errors > 0 || source.Stages.Count == 0) return result;
+            var props = new HashSet<string>(properties ?? [], StringComparer.Ordinal);
+            var stages = source.Stages.Select(stage => new GlslTranslator(source.Text, stage, props)).ToArray();
+            var scope = new ProgramScope();
+            foreach (var stage in stages) scope.Add(stage);
+            result.Hlsl = scope.Write(stages);
+            return result;
         }
 
         private void Read(GlslParser.TranslationUnitContext unit)
@@ -761,129 +413,6 @@ namespace ShaderRipper.Emit
         }
 
         /// <summary>
-        /// An SSBO / UBO interface block (`readonly buffer name { members };`).
-        /// SSBOs become HLSL StructuredBuffers over a synthesized struct -- the
-        /// body references `name[i].member[...]`, which StructuredBuffer gives
-        /// verbatim.  Uniform blocks become plain cbuffers; the binding slot is
-        /// a compile-time non-issue because HLSL assigns registers itself.
-        /// </summary>
-        private void ReadBufferBlock(GlslParser.InterfaceBlockContext ib)
-        {
-            string name = ib.IDENT(0)?.GetText() ?? "";
-            if (string.IsNullOrEmpty(name)) return;
-            bool isSsbo = ib.BUFFER() != null;
-            // `buffer` is read-write in GLSL; `readonly buffer` is not.  A writable
-            // SSBO has to become RWStructuredBuffer -- a plain StructuredBuffer is
-            // a const object, and fxc rejects every store on it ("l-value
-            // specifies const object") -- while the read-only spelling keeps the
-            // stronger guarantee the payload asked for.
-            bool writableSsbo = isSsbo && !ib.typeQualifier().Any(tq =>
-                tq.memoryQualifier()?.READONLY() != null);
-
-            // `buffer name { T inst[]; }` -- the common HLSLcc shape: one
-            // unsized array of a (usually previously declared) struct.  That
-            // maps straight to `StructuredBuffer<T> name;`, the body's
-            // `name[i].member` accesses carrying over untouched.
-            var members = new List<string>();
-            foreach (var sm in ib.structBody().structMember())
-            {
-                // GLSL also writes sized arrays type-first (`uint[14] value`),
-                // so the array suffix can ride on the type; move it to the name.
-                string type0 = TypeText(sm.fullySpecifiedType());
-                string tarr = "";
-                int tb = type0.IndexOf('[');
-                if (tb >= 0) { tarr = type0[tb..]; type0 = type0[..tb]; }
-                string type = MapType(type0);
-                foreach (var sd in sm.structDeclaratorList().structDeclarator())
-                {
-                    string raw = sd.GetText();
-                    string nm = sd.IDENT()?.GetText() ?? raw;
-
-                    // The member name goes through the same mapping the body does,
-                    // or the declaration and every use disagree.  HLSLcc spells a
-                    // matrix `vec4 hlslcc_mtx4x4unity_ObjectToWorld[4]`, and the
-                    // body refers to it as `unity_ObjectToWorld`; declaring the
-                    // prefixed form leaves every reference undeclared.
-                    string mapped = Identifier(nm) ?? nm;
-                    if (mapped != nm && nm.Length > 0)
-                        raw = raw.Replace(nm, mapped);
-
-                    string arr = raw.Contains(mapped) ? raw[(raw.IndexOf(mapped, StringComparison.Ordinal) + mapped.Length)..] : "";
-
-                    bool columnArray = nm.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal);
-                    string memberType = columnArray ? "float4x4" : type;
-                    if (columnArray) arr = MatrixArraySuffix(mapped, arr);
-                    if (memberType == "float4x4" && tarr.Length == 0 && arr.Length == 0) _matrixColumns.Add(mapped);
-                    if (tarr.Length != 0 || arr.Length != 0) _arrays.Add(mapped);
-                    members.Add($"{memberType}|{mapped}{tarr}{arr}");
-                }
-            }
-            if (members.Count == 0) return;
-
-            // `buffer block { T inst[]; }` -- the common HLSLcc shape: one
-            // unsized array whose element type is usually a declared struct.
-            // The body indexes the MEMBER name, so the StructuredBuffer takes it.
-            if (isSsbo && members.Count == 1)
-            {
-                int bar = members[0].IndexOf('|');
-                string elem = members[0][..bar];
-                string inst = members[0][(bar + 1)..];
-                if (inst.EndsWith("[]", StringComparison.Ordinal))
-                {
-                    _buffers.Add($"{(writableSsbo ? "RW" : "")}StructuredBuffer<{elem}> {inst[..^2]};");
-                    return;
-                }
-            }
-
-            var body = new List<string>();
-            foreach (var m in members.Distinct())
-            {
-                int bar = m.IndexOf('|');
-                body.Add($"    {m[..bar]} {m[(bar + 1)..]};");
-            }
-            if (isSsbo)
-            {
-                _buffers.Add($"struct {name}_t\n{{\n{string.Join("\n", body)}\n}};");
-                _buffers.Add($"{(writableSsbo ? "RW" : "")}StructuredBuffer<{name}_t> {name};");
-            }
-            else
-            {
-                _buffers.Add($"cbuffer {name} : register(b{_cbIndex++})\n{{\n{string.Join("\n", body)}\n}};");
-            }
-        }
-
-        /// <summary>
-        /// Names declared as members of a cbuffer, so a plain global declaration is
-        /// not emitted for the same name.
-        ///
-        /// The GLSL payload declares a matrix twice in effect: a `uniform vec4
-        /// hlslcc_mtx4x4X[4]` inside a block (which becomes the cbuffer member) and
-        /// the body's use of `X`.  After the name mapping both are `X`, and HLSL
-        /// treats a second declaration of the same name as a redefinition.
-        /// </summary>
-        private HashSet<string> BufferMemberNames()
-        {
-            var set = new HashSet<string>(StringComparer.Ordinal);
-            foreach (string b in _buffers)
-            {
-                int at = b.IndexOf('{');
-                if (at < 0) continue;
-                foreach (string line in b[(at + 1)..].Split('\n'))
-                {
-                    string t = line.Trim().TrimEnd(';').Trim();
-                    if (t.Length == 0 || t == "}") continue;
-                    int sp = t.IndexOf(' ');
-                    if (sp <= 0) continue;
-                    string name = t[(sp + 1)..].Trim();
-                    int br = name.IndexOf('[');
-                    if (br > 0) name = name[..br];
-                    if (name.Length > 0) set.Add(name);
-                }
-            }
-            return set;
-        }
-
-        /// <summary>
         /// Engine-provided names the body references but the payload never declares.
         ///
         /// A GLSL payload is a complete translation unit for the shader, but Unity's
@@ -915,468 +444,134 @@ namespace ShaderRipper.Emit
             ("float4x4", "unity_MatrixInvVP"), ("float4x4", "unity_MatrixInvP"),
         };
 
-        /// <summary>
-        /// Engine names the include chain genuinely provides -- only
-        /// <c>unity_StereoEyeIndex</c>, which <c>UnityPerDraw</c> declares on every
-        /// D3D11 compile, so a local copy would be a redefinition.
-        /// </summary>
-        private IEnumerable<string> IncludeProvided()
+        // Keep function declarations, stage interfaces and entry points separate.
+        // None of these sections need to be parsed again after HLSL emission.
+        private void EmitHelpers()
         {
-            if (_usedNames.Contains("unity_StereoEyeIndex")) yield return "unity_StereoEyeIndex";
-        }
-
-        /// <summary>GLSL `struct X { members };` -> HLSL struct with mapped types.</summary>
-        private void ReadStructDecl(GlslParser.StructDeclContext sd)
-        {
-            string name = sd.IDENT(0)?.GetText() ?? "";
-            if (string.IsNullOrEmpty(name) || !_structs.Add(name)) return;
-            var body = new List<string>();
-            foreach (var sm in sd.structBody().structMember())
+            foreach (var fn in _helpers)
             {
-                string type0 = TypeText(sm.fullySpecifiedType());
-                string tarr = "";
-                int tb = type0.IndexOf('[');
-                if (tb >= 0) { tarr = type0[tb..]; type0 = type0[..tb]; }
-                string type = MapType(type0);
-                foreach (var sdel in sm.structDeclaratorList().structDeclarator())
+                string name = fn.IDENT().GetText();
+                if (_sharedFunctions.Contains(name)) continue;
+                var parameters = new List<string>();
+                foreach (var p in fn.parameterList()?.parameterDeclaration() ?? [])
                 {
-                    string raw = sdel.GetText();
-                    string nm = sdel.IDENT()?.GetText() ?? raw;
-                    string arr = raw.Contains(nm) ? raw[(raw.IndexOf(nm, StringComparison.Ordinal) + nm.Length)..] : "";
-                    body.Add($"    {type} {nm}{tarr}{arr};");
-                }
-            }
-            if (body.Count > 0)
-                _buffers.Add($"struct {name}\n{{\n{string.Join("\n", body)}\n}};");
-        }
-
-        private readonly HashSet<string> _structs = new(StringComparer.Ordinal);
-        private int _cbIndex;
-
-        // HLSLcc flattens float4x4[N] to 4*N float4 columns. Keep the
-        // matrix dimension so an indexed read never folds into mul(array, v).
-        private string MatrixArraySuffix(string name, string suffix)
-        {
-            if (int.TryParse(suffix.Trim('[', ']'), out int columns) && columns > 4 && columns % 4 == 0)
-            {
-                _packedMatrixArrays.Add(name);
-                return $"[{columns / 4}]";
-            }
-            return "";
-        }
-
-        private void ReadVariables(GlslParser.VariableDeclContext v)
-        {
-            var type = v.fullySpecifiedType();
-            string storage = StorageOf(type);
-            string typeName = TypeText(type);
-
-            foreach (var d in v.declaratorList().declarator())
-            {
-                string declared = d.IDENT().GetText();
-                string name = Identifier(declared) ?? declared;
-
-                // HLSLcc packs a matrix as `vec4 hlslcc_mtx4x4<name>[4]`; the
-                // prefix is a naming convention, and the array is the matrix.
-                bool matrix = declared.StartsWith("hlslcc_mtx4x4", StringComparison.Ordinal);
-                string text = matrix ? "float4x4" : MapType(typeName);
-
-                // The array suffix belongs to the declarator (`name[4]`).
-                string arr = "";
-                string raw = d.GetText();
-                int br = raw.IndexOf('[');
-                if (br >= 0)
-                {
-                    int close = raw.IndexOf(']', br);
-                    if (close > br) arr = raw[br..(close + 1)];
-                    if (matrix) arr = MatrixArraySuffix(name, arr);
-                }
-
-                if (arr.Length != 0) _arrays.Add(name);
-                if (storage == "uniform")
-                {
-                    _uniforms.Add((text, name + arr));
-                    if (text == "float4x4" && arr.Length == 0) _matrixColumns.Add(name);
-                }
-                else if (storage == "in" && _vertex) _ins.Add((text, name + arr));
-                else if (storage == "out" && _vertex)
-                    _varyingOut.Add((text, name + arr, VaryingSemantic(name, _varyingOut)));
-                else if (storage == "in" && !_vertex)
-                    _varyingIn.Add((text, name + arr, VaryingSemantic(name, _varyingIn)));
-                else if (storage == "out" && !_vertex) _outs.Add((text, name + arr));
-                else _locals.Add(text + " " + name + arr);
-            }
-        }
-
-        private static string StorageOf(GlslParser.FullySpecifiedTypeContext t)
-        {
-            foreach (var q in t.typeQualifier())
-            {
-                var s = q.storageQualifier()?.GetText();
-                if (!string.IsNullOrEmpty(s)) return s;
-            }
-            return "";
-        }
-
-        private static string TypeText(GlslParser.FullySpecifiedTypeContext t) =>
-            t.typeSpecifier()?.GetText() ?? "float";
-
-        // ---- emission ----
-
-        private string Emit()
-        {
-            _sb.Append("// ---- ").Append(_vertex ? "VERTEX" : "FRAGMENT").Append(" ----\n");
-
-            foreach (var b in _buffers)
-                _sb.Append(b).Append('\n');
-            if (_buffers.Count > 0) _sb.Append('\n');
-
-            var textures = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (type, name) in _uniforms)
-            {
-                if (!type.StartsWith("sampler", StringComparison.Ordinal)) continue;
-                _samplers.Add(name);
-                _samplerKind[name] = type;
-                // The include chain declares the reflection-probe textures itself
-                // (UNITY_DECLARE_TEXCUBE), sampler and all -- a second pair is a
-                // redefinition.  `SamplerOf` spells the include's sampler at the
-                // call sites instead.
-                if (IncludeDeclared.Contains(name) || ProbeVolume.ContainsKey(name)) continue;
-                bool knownShape = TextureShapes.TryGetValue(type, out var shape);
-                string tex = knownShape ? shape.ObjectType : "Texture2D";
-                // HLSLcc can expose the same texture through ordinary and
-                // comparison samplers. Preserve both lookups and bind it once.
-                string binding = ShadowBinding(name);
-                if (textures.Add(binding))
-                {
-                    if (IsShadow(type) && _uniforms.Any(u => u.name == binding && !IsShadow(u.type)))
-                        tex = tex.Replace("<float>", "");
-                    _sb.Append(tex).Append(' ').Append(binding).Append(";\n");
-                }
-                if (IsShadow(type))
-                    _sb.Append("SamplerComparisonState sampler").Append(binding).Append(";\n");
-                else if (!knownShape || shape.Mipmapped)
-                    _sb.Append("SamplerState sampler_").Append(name).Append(";\n");
-            }
-            // Names already declared inside a cbuffer must not be declared again:
-            // HLSL rejects the redefinition ("redefinition of '_SpecColor'"), and
-            // the cbuffer member is the one the engine actually binds.
-            var inBuffer = BufferMemberNames();
-
-            // Engine built-ins the GLSL body reads but never declares itself, and
-            // which no include provides: `gl_Layer` is a GLSL built-in with no
-            // HLSL/CGIncludes equivalent.  Declared on demand only -- adding the
-            // whole set unconditionally would trip "unused variable" elsewhere.
-            //
-            // Anything Unity's own CGIncludes declares is NOT declared here; it is
-            // requested through the include instead (see `IncludeProvided`), because
-            // a local copy of `unity_StereoEyeIndex` is a redefinition of the one in
-            // `UnityPerDraw`.
-            foreach (var (type, name) in EngineBuiltins())
-            {
-                if (inBuffer.Contains(name)) continue;
-                _sb.Append(type).Append(' ').Append(name).Append(";\n");
-            }
-            foreach (string name in IncludeProvided())
-            {
-                if (inBuffer.Contains(name)) continue;
-                if (!_engineNames.Contains(name)) _engineNames.Add(name);
-            }
-
-            // Uniforms split three ways, and the split is what makes the values
-            // arrive:
-            //
-            //   * a Properties-block name is a MATERIAL property, so it has to be
-            //     declared in `UnityPerMaterial` -- that is the buffer Unity uploads
-            //     into.  A bare `float4 _Color;` compiles and reads zero.
-            //   * a name the engine owns is declared by Unity's CGIncludes, so it is
-            //     left out and pulled in through `#include "UnityCG.cginc"`.
-            //   * anything else is a payload local and stays a plain global.
-            var material = new List<(string type, string name)>();
-            var engine = new List<(string type, string name)>();
-            var plain = new List<(string type, string name)>();
-            foreach (var u in _uniforms)
-            {
-                if (u.type.StartsWith("sampler", StringComparison.Ordinal)) continue;
-                string bare = u.name.Split('[')[0];
-                if (inBuffer.Contains(bare)) continue;
-
-                // Three destinations, in this order:
-                //
-                //   1. a Properties entry, or a name Unity derives from one
-                //      (`<tex>_ST`), is a material property -> UnityPerMaterial;
-                //   2. a name Unity's own includes declare is left to the include
-                //      chain, because the engine fills those buffers by name;
-                //   3. anything else is a constant the material owns, so it also goes
-                //      in UnityPerMaterial -- the same buffer the DXBC route calls
-                //      `$Globals`.
-                //
-                // `IsEngineName` is consulted BEFORE the is-a-property check, because
-                // a shader may list an engine global in Properties without owning it,
-                // and declaring it locally then collides with the include's copy.
-                // What decides ownership is who fills the value.
-                if (IsEngineName(bare)) engine.Add(u);
-                else material.Add(u);
-            }
-
-            if (engine.Count > 0)
-            {
-                // Declare them through the include chain rather than locally: the
-                // engine fills `UnityPerFrame`/`UnityPerDraw` by name, so a private
-                // copy of `unity_ObjectToWorld` is a variable nothing ever writes.
-                foreach (var (_, name) in engine) _engineNames.Add(name);
-            }
-            if (material.Count > 0)
-            {
-                // Both stages declare properties, and they are not the same set: the
-                // vertex reads `_Color`/`_FlashColor`, the fragment reads a dozen
-                // more.  Emitting a block per stage would define the shared names
-                // twice, so this stage's block is suppressed and the union is
-                // collected for the merged file to emit once.
-                foreach (var (type, name) in material)
-                    _materialUnion.TryAdd(name, type);
-            }
-            foreach (var (type, name) in plain)
-                _sb.Append(type).Append(' ').Append(name).Append(";\n");
-            _sb.Append('\n');
-            // Helper functions the GLSL payload defines (HLSLcc's
-            // uint_bitfieldExtract and friends): same statement renderer, but
-            // `return expr;` keeps its operand -- only main's bare `return`
-            // is rewritten to the output variable.
-            foreach (var h in _helpers)
-            {
-                var ps = new List<string>();
-                if (h.parameterList() != null)
-                    foreach (var p in h.parameterList().parameterDeclaration())
+                    var type = p.fullySpecifiedType();
+                    var parameter = Declare(type, p, p.IDENT()?.GetText() ?? "", global: false);
+                    string direction = type.typeQualifier().Select(q => q.storageQualifier()?.Start.Type)
+                        .FirstOrDefault(t => t is GlslParser.OUT or GlslParser.INOUT) switch
                     {
-                        string pt = MapType(TypeText(p.fullySpecifiedType()));
-                        string pn = p.IDENT()?.GetText() ?? "";
-                        if (pn.Length > 0) ps.Add($"{pt} {pn}");
-                        else ps.Add(pt);
-                    }
-                _sb.Append(MapType(TypeText(h.fullySpecifiedType())))
-                   .Append(' ').Append(h.IDENT().GetText())
-                   .Append('(').Append(string.Join(", ", ps)).Append(")\n{\n");
-                if (h.compoundStatement() != null)
-                    foreach (var st in h.compoundStatement().statement())
-                    {
-                        string text = Render(st)?.Trim();
-                        if (string.IsNullOrEmpty(text)) continue;
-                        foreach (var line in text.Split('\n'))
-                        {
-                            string l = line.Trim();
-                            if (l.Length == 0) continue;
-                            _sb.Append("    ").Append(l).Append('\n');
-                        }
-                    }
-                _sb.Append("}\n\n");
+                        GlslParser.OUT => "out ",
+                        GlslParser.INOUT => "inout ",
+                        _ => ""
+                    };
+                    parameters.Add(direction + (parameter.Name.Length == 0 ? parameter.Type : parameter.Declaration));
+                }
+                _prelude.Append(MapType(fn.fullySpecifiedType().typeSpecifier().typeSpecifierNonArray().GetText()))
+                        .Append(' ').Append(_functionNames.GetValueOrDefault(name, name))
+                        .Append('(').Append(string.Join(", ", parameters)).Append(')');
+                if (fn.compoundStatement() is not { } body) _prelude.Append(";\n");
+                else
+                {
+                    _prelude.Append("\n{\n");
+                    foreach (var statement in body.statement()) WriteStatement(_prelude, statement);
+                    _prelude.Append("}\n\n");
+                }
             }
-            // NOTE: the synthesized _sri_* helpers are NOT emitted here.  Both
-            // stages would emit identical text and the cross-stage line dedup in
-            // Translate() would eat the second copy's signature, leaving an
-            // orphaned body.  They are emitted once, at file assembly.
+        }
 
-            // Vertex inputs are HLSL parameters, not file-scope globals.  The GLSL
-            // body names them `in_XXX0`; declaring them as globals leaves them
-            // unseeded (all zero), so the geometry collapses to a point.  Emitting
-            // an appdata struct and seeding the names from it is what makes the
-            // position and colour actually arrive.
-            bool appdata = _vertex && _ins.Count > 0;
-            if (appdata)
+        private bool HasVaryings => _vertex ? _varyingOut.Count != 0 : _varyingIn.Count != 0;
+        private bool MultipleTargets => !_vertex && _outs.Select(o => o.name).Distinct().Count() > 1;
+        private string VaryingType => _vertex ? "vs_out" : "vs_in";
+
+        private void EmitInterfaces()
+        {
+            if (_vertex && _ins.Count != 0)
             {
-                _sb.Append("struct appdata\n{\n");
+                _prelude.Append("struct appdata\n{\n");
                 for (int i = 0; i < _ins.Count; i++)
                 {
                     var (type, name) = _ins[i];
-                    _sb.Append($"    {type} {name} : {InputSemantic(name, i)};\n");
+                    _prelude.Append($"    {type} {name} : {InputSemantic(name, i)};\n");
                 }
-                _sb.Append("};\n\n");
+                _prelude.Append("};\n\n");
             }
-
-            // The entry point's shape depends on whether the payload has
-            // interpolators.  A vertex program that writes them has to return a
-            // struct carrying them -- a bare `: SV_Position` return throws them
-            // away, which is how a sprite shader lost its vertex colour and
-            // rendered fully transparent.  A fragment program reads its inputs from
-            // a matching struct parameter.
-            bool varying = _vertex ? _varyingOut.Count > 0 : _varyingIn.Count > 0;
-            string structName = _vertex ? "vs_out" : "vs_in";
-            if (varying)
+            if (HasVaryings)
             {
-                var fields = new List<string>();
-                if (_vertex)
-                {
-                    fields.Add("    float4 pos : SV_POSITION;");
-                    for (int i = 0; i < _varyingOut.Count; i++)
-                        fields.Add($"    {_varyingOut[i].type} {_varyingOut[i].name} : {_varyingOut[i].semantic};");
-                }
-                else
-                {
-                    // The fragment's struct mirrors the vertex's.  It has to carry
-                    // `SV_POSITION` even though the payload's fragment program never
-                    // reads it: D3D requires the pixel stage to receive the position,
-                    // and a fragment input struct lacking it does not link against a
-                    // vertex output struct that has one -- Unity drops every draw of
-                    // the material, so the sprite rendered fully transparent while the
-                    // shader still compiled without a warning.
-                    //
-                    // The rest follow the vertex's own order, and each name carries
-                    // the same stem, so `VaryingSemantic` lands on the same answer both
-                    // sides computed.  A literal TEXCOORD{i} here would disagree with
-                    // the vertex's COLOR0 the moment a name said COLOR, and the
-                    // interpolator link would break between the stages.
-                    fields.Add("    float4 pos : SV_POSITION;");
-                    // HLSLcc drops unread inputs. D3D links packed registers, so even
-                    // a skipped field can shift every texture coordinate after it.
-                    var signature = _varyingIn.All(input =>
-                        _varyingOut.Any(output => input.name == output.name && input.type == output.type))
-                        ? _varyingOut : _varyingIn;
-                    foreach (var field in signature)
-                        fields.Add($"    {field.type} {field.name} : {field.semantic};");
-                }
-                if (fields.Count > 0)
-                {
-                    _sb.Append("struct ").Append(structName).Append("\n{\n");
-                    foreach (string f in fields) _sb.Append(f).Append('\n');
-                    _sb.Append("};\n\n");
-                }
+                // A fragment may omit unused inputs. Keep the vertex order so
+                // packed D3D registers still line up after those omissions.
+                var signature = _vertex || _varyingIn.All(input =>
+                    _varyingOut.Any(output => input.name == output.name && input.type == output.type))
+                    ? _varyingOut : _varyingIn;
+                _prelude.Append("struct ").Append(VaryingType).Append("\n{\n    float4 pos : SV_POSITION;\n");
+                foreach (var field in signature)
+                    _prelude.Append($"    {field.type} {field.name} : {field.semantic};\n");
+                _prelude.Append("};\n\n");
             }
+            if (!MultipleTargets) return;
+            _prelude.Append("struct _frag_out\n{\n");
+            foreach (var (type, name) in _outs.Distinct())
+                _prelude.Append($"    {type} {name} : SV_Target{_targets[name]};\n");
+            _prelude.Append("};\n\n");
+        }
 
-            // A fragment program with more than one colour target returns a struct,
-            // exactly like the DXBC route: `float4 frag(...) : SV_Target` can only
-            // name one target, and the payload's `SV_Target1..3` stores then have
-            // nowhere to go -- three of four targets of an MRT/merge shader were
-            // silently dropped.
-            bool mrt = !_vertex && _outs.Select(o => o.name).Distinct().Count() > 1;
-            if (mrt)
-            {
-                _sb.Append("struct _frag_out\n{\n");
-                foreach (var (_, name) in _outs.Distinct())
-                {
-                    string idx = name.Length > 1 && char.IsDigit(name[1]) ? name[1..] : "0";
-                    _sb.Append($"    float4 {name} : SV_Target{idx};\n");
-                }
-                _sb.Append("};\n\n");
-            }
-
-            _sb.Append(varying
-                ? (_vertex ? structName + " main(" : (mrt ? "_frag_out main(" : "float4 main("))
-                : (_vertex ? "float4 main(" : (mrt ? "_frag_out main(" : "float4 main(")));
-            // One parameter list for both stages: appending each extra parameter
-            // straight onto the opening line is how `vs_in stage_in` and
-            // `float4 sv_position : SV_Position` ended up fused with no comma
-            // between them.
-            var entryParams = new List<string>();
+        private string EmitEntry()
+        {
+            bool varying = HasVaryings, mrt = MultipleTargets;
+            string typeName = _vertex && varying ? VaryingType : mrt ? "_frag_out" :
+                !_vertex && _outs.Count != 0 ? _outs[0].type : "float4";
+            var parameters = new List<string>();
             if (_vertex)
             {
-                if (appdata) entryParams.Add("appdata v");
-                if (_usesInstance) entryParams.Add("uint sv_instance : SV_InstanceID");
-                if (_usesVertex) entryParams.Add("uint sv_vertex : SV_VertexID");
+                if (_ins.Count > 0) parameters.Add("appdata v");
+                if (_usesInstance) parameters.Add("uint sv_instance : SV_InstanceID");
+                if (_usesVertex) parameters.Add("uint sv_vertex : SV_VertexID");
             }
             else
             {
-                if (varying) entryParams.Add(structName + " stage_in");
-                if (_usesSvPosition) entryParams.Add("float4 sv_position : SV_Position");
-                if (_usesSampleId) entryParams.Add("uint sv_sample_index : SV_SampleIndex");
-                if (_usesFragDepth) entryParams.Add("out float _frag_depth : SV_Depth");
+                if (varying) parameters.Add(VaryingType + " stage_in");
+                if (_usesSvPosition && !varying) parameters.Add("float4 sv_position : SV_Position");
+                if (_usesSampleId) parameters.Add("uint sv_sample_index : SV_SampleIndex");
+                if (_usesFragDepth) parameters.Add("out float _frag_depth : SV_Depth");
             }
-            if (entryParams.Count > 0) _sb.Append(string.Join(", ", entryParams));
-            _sb.Append(varying
-                ? (_vertex ? ")\n{\n" : (mrt ? ")\n{\n" : ") : SV_Target\n{\n"))
-                : (_vertex ? ") : SV_Position\n{\n" : (mrt ? ")\n{\n" : ") : SV_Target\n{\n")));
-
-            // Vertex inputs are procedure parameters in HLSL -- the payload's
-            // `in_XXX0` file-scope names become function locals seeded from the
-            // appdata argument.  Leaving them as static globals compiles, but
-            // nothing ever writes them, so the position and colour were zero and
-            // the mesh collapsed.
-            var vertexInputs = _vertex ? _ins : new List<(string type, string name)>();
-            if (_usesInstance) _sb.Append("    uint gl_InstanceID = sv_instance;\n");
-            if (_usesSampleId) _sb.Append("    int gl_SampleID = int(sv_sample_index);\n");
-            if (_usesVertex) _sb.Append("    uint gl_VertexID = sv_vertex;\n");
-            foreach (var (type, name) in vertexInputs)
-                _sb.Append("    ").Append(type).Append(' ').Append(name).Append(";\n");
-            if (vertexInputs.Count > 0)
-                foreach (var (_, name) in vertexInputs)
-                    _sb.Append("    ").Append(name).Append(" = v.").Append(name).Append(";\n");
-
-            // Temporaries belong to the function, not the file: a global is
-            // implicitly const in HLSL and every assignment to it is X3025.
-            //
-            // The zero literal has to match the declared TYPE: `bool2 b = 0.0;`
-            // is not valid HLSL (a bool cannot be constructed from a float), and
-            // the payload's boolean temporaries are exactly what a comparison
-            // writes into.
-            foreach (var l in _locals)
+            var body = new StringBuilder(typeName);
+            body.Append(_vertex ? " vert(" : " frag(").Append(string.Join(", ", parameters)).Append(')');
+            if (_vertex && !varying) body.Append(" : SV_Position");
+            if (!_vertex && !mrt)
             {
-                // An output register is declared further down.  A copy of it here
-                // would be a redefinition in the same scope -- `float4 o0` twice in
-                // one function is `redefinition of 'o0'`, and the payload only shows
-                // it when the fragment stage names its colour output the same way
-                // the vertex stage names the clip position.
-                string declName = l.Trim();
-                int sp = declName.LastIndexOf(' ');
-                if (sp >= 0) declName = declName[(sp + 1)..];
-                if (_outs.Any(o => o.name == declName)) continue;
-                string zero = l.TrimStart().StartsWith("bool", StringComparison.Ordinal)
-                    ? " = false;"
-                    : " = 0.0;";
-                _sb.Append("    ").Append(l).Append(l.Contains('[') ? ";\n" : zero + "\n");
+                body.Append(" : SV_Target");
+                if (_outs.Count > 0 && _targets[_outs[0].name] != 0) body.Append(_targets[_outs[0].name]);
             }
+            body.Append("\n{\n");
+            if (_usesInstance) body.Append("    uint gl_InstanceID = sv_instance;\n");
+            if (_usesSampleId) body.Append("    int gl_SampleID = int(sv_sample_index);\n");
+            if (_usesVertex) body.Append("    uint gl_VertexID = sv_vertex;\n");
+            if (_usesSvPosition && varying) body.Append("    float4 sv_position = stage_in.pos;\n");
+            foreach (var (type, name) in _ins) body.Append($"    {type} {name};\n");
+            foreach (var (_, name) in _ins) body.Append($"    {name} = v.{name};\n");
 
+            foreach (var local in _locals)
+            {
+                if (_outs.Any(output => output.name == local.Name)) continue;
+                body.Append("    ").Append(local.Declaration);
+                if (local.Value != null) body.Append(" = ").Append(Render(local.Value));
+                else if (local.Shape.Length == 0)
+                {
+                    if (local.Type is "bool" or "bool2" or "bool3" or "bool4") body.Append(" = false");
+                    else if (_structures.Any(s => s.Name == local.Type)) body.Append($" = ({local.Type})0");
+                    else body.Append(" = 0.0");
+                }
+                body.Append(";\n");
+            }
             if (varying)
             {
                 if (_vertex)
-                {
-                    foreach (var (type, name, _) in _varyingOut)
-                        _sb.Append("    ").Append(type).Append(' ').Append(name).Append(" = 0.0;\n");
-                }
+                    foreach (var (type, name, _) in _varyingOut) body.Append($"    {type} {name} = 0.0;\n");
                 else
-                {
-                    foreach (var (type, name, _) in _varyingIn)
-                        _sb.Append("    ").Append(type).Append(' ').Append(name)
-                           .Append(" = stage_in.").Append(name).Append(";\n");
-                }
-                // Output registers are declared in BOTH branches: a fragment pass
-                // that has interpolators still writes `SV_Target0`, and skipping the
-                // declaration here left `o0` undefined.
-                foreach (var (type, name) in _outs.Distinct())
-                {
-                    if (_usesSvPosition && name == "sv_position") continue;
-                    _sb.Append("    ").Append(type).Append(' ').Append(name).Append(" = 0.0;\n");
-                }
+                    foreach (var (type, name, _) in _varyingIn) body.Append($"    {type} {name} = stage_in.{name};\n");
             }
-            else
-            {
-                foreach (var (type, name) in _outs.Distinct())
-                {
-                    // sv_position arrives as the entry parameter; a same-named
-                    // local would shadow it and X3000s the compile.
-                    if (_usesSvPosition && name == "sv_position") continue;
-                    _sb.Append("    ").Append(type).Append(' ').Append(name).Append(" = 0.0;\n");
-                }
-            }
-            if (_vertex && !varying && !_outs.Any(o => o.name == "o0"))
-                _sb.Append("    float4 o0 = 0.0;\n");
-            if (_vertex && varying)
-                _sb.Append("    float4 o0 = 0.0;   // gl_Position\n");
-            // A fragment program's colour output: the payload writes `SV_Target0`,
-            // which maps onto `o0`, and the return statement names it.  Declaring it
-            // is what the varying branch above must not skip.
-            if (!_vertex && !_outs.Any(o => o.name == "o0"))
-                _sb.Append("    float4 o0 = 0.0;\n");
-
-            // Vertex inputs arrive as parameters of a matching struct in HLSL; the
-            // GLSL body names them `in_XXX0` at file scope, so they are declared as
-            // globals there and never assigned.  A static global that nothing seeds
-            // is zero -- the vertex position was literally (0,0,0,0), which is why
-            // the geometry collapsed.
-            if (_vertex && _ins.Count > 0)
-            {
-                // Nothing to alias here: the signature is built below, and the
-                // parameter struct is emitted by the same code that emits
-                // `vs_out`.  See MainSignature.
-            }
+            foreach (var (type, name) in _outs.Distinct())
+                if (!_usesSvPosition || name != "sv_position") body.Append($"    {type} {name} = 0.0;\n");
+            if (_vertex || _outs.Count == 0) body.Append("    float4 o0 = 0.0;\n");
 
             _stageReturn = StageReturn(varying, mrt);
             var statements = _main?.compoundStatement()?.statement();
@@ -1396,47 +591,23 @@ namespace ShaderRipper.Emit
                     _usedClipPos |= plan.UsedClipPos;
                     _usedTransformTex |= plan.UsedTransformTex;
                 }
-                // The translated statement text carries the source's own layout,
-                // which is GLSLcc output: braces are glued to the preceding
-                // expression (`if(u_xlatb0){`) and the body is one flat column.
-                // Re-indenting by brace depth is what makes the emitted function
-                // readable; trimming alone left every nested statement at the
-                // same level as the `if` that guards it.
-                int depth = 1;   // 1 = inside the function's own body
-                foreach (var st in statements)
-                {
-                    string text = Render(st)?.Trim();
-                    if (string.IsNullOrEmpty(text)) continue;
-                    foreach (var line in text.Split('\n'))
-                    {
-                        string l = line.Trim();
-                        if (l.Length == 0) continue;
-                        // A line that opens with `}` closes the block that was
-                        // open, so it sits one level out from the body it ends.
-                        // `} else {` is the exception in spirit but not in form:
-                        // it closes one block and opens another, so the level it
-                        // belongs to is still the outer one -- it is the *text*
-                        // that reads at the inner level, not the line.
-                        int opens = l.Count(c => c == '{');
-                        int closes = l.Count(c => c == '}');
-
-                        int lead = l.StartsWith("}", StringComparison.Ordinal) ? depth - 1 : depth;
-                        if (lead < 0) lead = 0;
-                        _sb.Append(new string(' ', lead * 4)).Append(l).Append('\n');
-
-                        // The depth moves by the line's net brace change; the `}`
-                        // that decided `lead` is a real close and returns the
-                        // level to the enclosing block for the next statement.
-                        depth += opens - closes;
-                        if (depth < 1) depth = 1;
-                    }
-                }
+                foreach (var statement in statements) WriteStatement(body, statement);
             }
-
             if (statements?.LastOrDefault() is not GlslParser.ReturnStmtContext)
-                foreach (var line in _stageReturn.Split('\n')) _sb.Append("    ").Append(line).Append('\n');
-            _sb.Append("}\n\n");
-            return _sb.ToString();
+                Indent(body, _stageReturn);
+            return body.Append("}\n\n").ToString();
+        }
+
+        private void WriteStatement(StringBuilder body, GlslParser.StatementContext statement)
+        {
+            string text = Render(statement);
+            if (!string.IsNullOrWhiteSpace(text)) Indent(body, text);
+        }
+
+        private static void Indent(StringBuilder builder, string text)
+        {
+            foreach (var line in text.AsSpan().EnumerateLines())
+                builder.Append("    ").Append(line).Append('\n');
         }
 
         private string RenderDepth(ShadowDepth.Rewrite edit)
@@ -1515,58 +686,47 @@ namespace ShaderRipper.Emit
 
         // ------------------------------------------------------------- rewriting
 
-        private struct Edit
+        // Visit the original tree in source order. The gaps between children
+        // carry trivia, while replacements are keyed to the exact owning node.
+        private string Render(ParserRuleContext node)
         {
-            public int Start, Stop;
-            public string Text;
-            public Edit(int s, int e, string t) { Start = s; Stop = e; Text = t; }
+            if (node == null) return "";
+            var output = new StringBuilder();
+            Write(node, output);
+            return output.ToString();
         }
 
-        /// <summary>
-        /// Print a node: the original bytes, with only the rewritten children
-        /// substituted.  That is what keeps the transliteration honest — an
-        /// expression the rewriter does not understand comes out exactly as the
-        /// compiler wrote it.
-        /// </summary>
-        private string Render(ParserRuleContext ctx)
+        private void Write(ParserRuleContext node, StringBuilder output)
         {
-            if (ctx == null) return "";
-            if (_depth.TryGet(ctx, out var edit)) return RenderDepth(edit);
-            if (ctx is GlslParser.StatementContext st && _statementEdits.TryGetValue(st, out string replacement))
-                return replacement;
-            string custom = Custom(ctx);
-            if (custom != null) return custom;
-
-            var edits = new List<Edit>();
-            for (int i = 0; i < ctx.ChildCount; i++)
+            if (_depth.TryGet(node, out var edit)) { output.Append(RenderDepth(edit)); return; }
+            if (node is GlslParser.StatementContext st && _statementEdits.TryGetValue(st, out string replacement))
             {
-                var child = ctx.GetChild(i);
-                if (child is ParserRuleContext rc && rc.Start != null && rc.Stop != null)
+                output.Append(replacement);
+                return;
+            }
+            if (Custom(node) is string custom) { output.Append(custom); return; }
+
+            int cursor = node.Start.StartIndex;
+            for (int i = 0; i < node.ChildCount; ++i)
+            {
+                switch (node.GetChild(i))
                 {
-                    string t = Render(rc);
-                    string orig = _src.Substring(rc.Start.StartIndex, rc.Stop.StopIndex - rc.Start.StartIndex + 1);
-                    if (!string.Equals(t, orig, StringComparison.Ordinal))
-                        edits.Add(new Edit(rc.Start.StartIndex, rc.Stop.StopIndex, t));
-                }
-                else if (child is ITerminalNode tn)
-                {
-                    string t = TokenText(tn.Symbol, ctx);
-                    if (t != null) edits.Add(new Edit(tn.Symbol.StartIndex, tn.Symbol.StopIndex, t));
+                    case ParserRuleContext child when child.Start != null && child.Stop != null:
+                        if (child.Stop.StopIndex < child.Start.StartIndex) continue;
+                        output.Append(_src, cursor, child.Start.StartIndex - cursor);
+                        Write(child, output);
+                        cursor = child.Stop.StopIndex + 1;
+                        break;
+                    case ITerminalNode terminal:
+                        var token = terminal.Symbol;
+                        output.Append(_src, cursor, token.StartIndex - cursor);
+                        output.Append(TokenText(token, node) ?? token.Text);
+                        cursor = token.StopIndex + 1;
+                        break;
                 }
             }
-            return Apply(ctx.Start.StartIndex, ctx.Stop.StopIndex, edits);
-        }
-
-        private string Apply(int start, int stop, List<Edit> edits)
-        {
-            string text = _src.Substring(start, stop - start + 1);
-            edits.Sort((a, b) => b.Start.CompareTo(a.Start));
-            foreach (var e in edits)
-            {
-                int s = e.Start - start, len = e.Stop - e.Start + 1;
-                text = text[..s] + e.Text + text[(s + len)..];
-            }
-            return text;
+            if (cursor <= node.Stop.StopIndex)
+                output.Append(_src, cursor, node.Stop.StopIndex + 1 - cursor);
         }
 
         // InterlockedAdd writes its previous value through an output parameter.
@@ -1684,6 +844,12 @@ namespace ShaderRipper.Emit
             {
                 case GlslParser.SimpleStmtContext simple:
                     return AtomicStatement(simple.simpleStatement());
+                case GlslParser.FieldExprContext member when _storageFields.Count != 0:
+                    if (GlslFlow.Read(member) is GlslFlow.Member { Receiver: GlslFlow.Variable owner, Field: var field }
+                        && !GlslBindings.IsLocal(owner.Node, owner.Name)
+                        && _storageFields.TryGetValue((owner.Name, field), out var alias))
+                        return alias;
+                    return null;
                 case GlslParser.IndexExprContext access:
                 {
                     if (GlslFlow.Read(access.postfixExpression()) is not GlslFlow.Variable symbol ||
@@ -1773,7 +939,7 @@ namespace ShaderRipper.Emit
                 string binding = ShadowBinding(texture);
                 return $"{binding}.{method}(sampler{binding}, ({args[1]}).{position}, ({args[1]}).{depth})";
             }
-            if (name is "texture" && args.Count is 2 or 3 && texture != null && _samplers.Contains(texture))
+            if (name is "texture" && args.Count is 2 or 3 && texture != null && _samplerKind.ContainsKey(texture))
             {
                 string sampler = texture;
                 string coord = SampleCoord(sampler, call.Args[1], args[1]);
@@ -1799,7 +965,7 @@ namespace ShaderRipper.Emit
             // `any(v)` / `all(v)` exist in HLSL under the same names and take the
             // same argument, so they pass through unchanged.
 
-            if (name == "textureLod" && args.Count == 3 && texture != null && _samplers.Contains(texture))
+            if (name == "textureLod" && args.Count == 3 && texture != null && _samplerKind.ContainsKey(texture))
                 return $"{texture}.SampleLevel({SamplerOf(texture)}, {SampleCoord(texture, call.Args[1], args[1])}, {args[2]})";
 
             if (texture != null && _samplerKind.TryGetValue(texture, out string kind) &&
@@ -1987,7 +1153,10 @@ namespace ShaderRipper.Emit
                     if (context is GlslParser.FieldSelectorContext or GlslParser.DeclaratorContext or
                         GlslParser.ParameterDeclarationContext or GlslParser.StructDeclaratorContext) return null;
                     if (context is GlslParser.IdentifierContext && GlslBindings.IsLocal(context, t.Text)) return null;
-                    if (_helpers.Any(helper => helper.IDENT().GetText() == t.Text)) return null;
+                    if (context is GlslParser.IdentifierContext && _storageAccess.TryGetValue(t.Text, out var access))
+                        return access;
+                    if (_helpers.Any(helper => helper.IDENT().GetText() == t.Text))
+                        return _functionNames.GetValueOrDefault(t.Text);
                     return Identifier(t.Text);
                 default: return null;
             }
