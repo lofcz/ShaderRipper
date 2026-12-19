@@ -403,6 +403,10 @@ Unity.exe -batchmode -quit -projectPath UnityTestProject \
           -executeMethod ShaderRipperTest.Run -logFile -
 ```
 
+插件从 ShaderLab 语法树读取属性默认值。生成工程时，它会解析 HLSL，识别由脚本设置的 uniform、
+顶点色读取和直接返回字面量的片元函数。只有工程内着色器的哈希值与生成时一致，Unity 才会使用
+这些诊断信息。编辑着色器后，重新生成工程即可更新诊断信息。
+
 工程里每个用例给出一个材质，铺在满屏四边形上渲染成 1920×1080（游戏实际用的分辨率，这样
 按 `_ScreenResolution` 算 UV 的着色器看到的是同一组数字），再按四个指标分类：
 

@@ -439,6 +439,11 @@ Unity.exe -batchmode -quit -projectPath UnityTestProject \
           -executeMethod ShaderRipperTest.Run -logFile -
 ```
 
+The plugin reads property defaults from the ShaderLab syntax tree. At generation time it
+parses HLSL to identify script-driven uniforms, vertex color reads and literal fragment
+returns. Unity uses those diagnostics only while the copied shader matches its recorded
+hash. Regenerate the project after editing a shader to refresh the diagnostics.
+
 Each case gets a material, is drawn on a full-screen quad at 1920x1080 — the resolution
 the game renders at, so a shader deriving UVs from `_ScreenResolution` sees the same
 numbers — and is classified on four outcomes:

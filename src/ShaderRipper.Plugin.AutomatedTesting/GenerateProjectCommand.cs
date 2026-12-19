@@ -185,7 +185,7 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             string editor = Path.Combine(assets, "Editor");
             Directory.CreateDirectory(editor);
             File.WriteAllText(Path.Combine(editor, "ShaderRipperTest.cs"),
-                              TestScript(manifest, samples), new UTF8Encoding(false));
+                              TestScript(EditorManifest(manifest, assets), samples), new UTF8Encoding(false));
 
             // The manifest travels with the project as well, so a person can see what
             // the script is going to do without reading the embedded copy.
@@ -309,37 +309,49 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             }
         }
 
-        /// <summary>
-        /// Rewrite each case's <c>Textures</c> object into two parallel arrays.
-        ///
-        /// Unity's <c>JsonUtility</c> has no dictionary support, so the embedded
-        /// manifest has to arrive in a shape it can build.  The rewrite is textual
-        /// because the input is the serializer's own compact output, which is far
-        /// easier to recognise than to rebuild: one case is one object, and its
-        /// texture map is a flat object of string-to-string pairs.
-        /// </summary>
-        private static string FlattenTextures(string json)
+        // JsonUtility cannot read dictionaries. Project the case into the exact
+        // fields the editor consumes, keeping the on-disk manifest unchanged.
+        internal static string EditorManifest(Manifest manifest, string assets)
         {
-            var pattern = new System.Text.RegularExpressions.Regex(
-                "\"Textures\":\\{(?<body>[^{}]*)\\}");
-            return pattern.Replace(json, m =>
+            var files = new Dictionary<string, (string Hash, ExportSyntax.Diagnostics Info)>();
+            if (Directory.Exists(assets))
             {
-                var names = new List<string>();
-                var values = new List<string>();
-                foreach (System.Text.RegularExpressions.Match pair in
-                         System.Text.RegularExpressions.Regex.Matches(
-                             m.Groups["body"].Value, "\"(?<k>[^\"]+)\":\"(?<v>[^\"]*)\""))
+                foreach (string file in Directory.EnumerateFiles(assets, "*.shader", SearchOption.AllDirectories))
                 {
-                    names.Add(pair.Groups["k"].Value);
-                    values.Add(pair.Groups["v"].Value);
+                    string key = "Assets/" + Path.GetRelativePath(assets, file).Replace('\\', '/');
+                    string source = File.ReadAllText(file);
+                    try
+                    {
+                        var info = new ExportSyntax(source, file).Analyze();
+                        if (info == null) continue;
+                        byte[] hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(source));
+                        files[key] = (Convert.ToBase64String(hash), info);
+                    }
+                    catch (InvalidDataException e)
+                    {
+                        Console.Error.WriteLine($"No shader diagnostics for {key}: {e.Message}");
+                    }
                 }
-                return "\"TextureNames\":[" + string.Join(",", names.Select(Quote)) + "],"
-                     + "\"TexturePaths\":[" + string.Join(",", values.Select(Quote)) + "]";
+            }
+
+            return JsonSerializer.Serialize(new
+            {
+                Tests = manifest.Tests.Select(c =>
+                {
+                    files.TryGetValue(c.ShaderFile ?? "", out var data);
+                    return new
+                    {
+                        c.Id, c.Shader, c.ShaderFile, c.MaterialPath, c.Synthetic, Strictness = c.Expectation,
+                        TextureNames = c.Textures?.Keys.ToArray() ?? [],
+                        TexturePaths = c.Textures?.Values.ToArray() ?? [],
+                        ShaderHash = data.Hash,
+                        Uniforms = data.Info?.Uniforms ?? [],
+                        ReadsColor = data.Info?.ReadsVertexColor ?? false,
+                        ClearsOnly = data.Info?.ClearsOnly ?? false
+                    };
+                })
             });
         }
-
-        private static string Quote(string s) =>
-            "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
         /// <summary>
         /// The project files Unity needs to open a folder as a project.
@@ -409,28 +421,8 @@ namespace ShaderRipper.Plugin.AutomatedTesting
         /// measure, record -- with each step a local function, so a person adapting it
         /// can replace one without reading the whole thing.
         /// </summary>
-        private static string TestScript(Manifest manifest, List<string> samples)
+        private static string TestScript(string json, List<string> samples)
         {
-            string json = JsonSerializer.Serialize(manifest, new JsonSerializerOptions
-            {
-                WriteIndented = false,
-                // Unity's JsonUtility rejects the named literals .NET emits for
-                // infinity and NaN, so they are written as the largest finite value
-                // instead: a harness only needs the material to build, and clamping
-                // one unset property is better than failing the whole project.
-                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling
-                    .AllowNamedFloatingPointLiterals,
-            });
-            json = json.Replace("\"Infinity\"", "3.4028235E+38")
-                       .Replace("-\"Infinity\"", "-3.4028235E+38")
-                       .Replace("\"NaN\"", "0");
-
-            // Unity's JsonUtility cannot build a Dictionary, and the texture map is
-            // the only field of that shape.  Rewriting it into two parallel arrays
-            // here keeps the embedded manifest parseable without changing what the
-            // file says.
-            json = FlattenTextures(json);
-
             var sb = new StringBuilder();
             sb.AppendLine("// Generated by ShaderRipper -- renders every case in the embedded manifest.");
             sb.AppendLine("//");
@@ -570,6 +562,8 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             sb.AppendLine("        // map arrives as two parallel arrays and is looked up by index.");
             sb.AppendLine("        public string[] TextureNames;");
             sb.AppendLine("        public string[] TexturePaths;");
+            sb.AppendLine("        public string ShaderHash; public string[] Uniforms;");
+            sb.AppendLine("        public bool ReadsColor; public bool ClearsOnly;");
             sb.AppendLine();
             sb.AppendLine("        public string TexturePath(string slot)");
             sb.AppendLine("        {");
@@ -743,13 +737,14 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             sb.AppendLine("                //     that keys on it (an outline mask, a progress fill)");
             sb.AppendLine("                //     writes nothing.  The geometry is what is wrong here.");
             sb.AppendLine("                //   * A shader that genuinely draws nothing for this input.");
-            sb.AppendLine("                string missing = UndeclaredUniforms(mat);");
+            sb.AppendLine("                bool current = Current(c, path);");
+            sb.AppendLine("                string missing = current ? UndeclaredUniforms(c, mat) : null;");
             sb.AppendLine("                if (missing != null)");
             sb.AppendLine("                {");
             sb.AppendLine("                    r.Status = \"skip\";");
             sb.AppendLine("                    r.Reason = \"needs uniforms the shader never declared: \" + missing;");
             sb.AppendLine("                }");
-            sb.AppendLine("                else if (ReadsVertexColor(path))");
+            sb.AppendLine("                else if (current && c.ReadsColor)");
             sb.AppendLine("                {");
             sb.AppendLine("                    r.Status = \"skip\";");
             sb.AppendLine("                    r.Reason = \"keys on vertex colour; a quad supplies none\";");
@@ -759,7 +754,7 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             sb.AppendLine("                    r.Status = \"skip\";");
             sb.AppendLine("                    r.Reason = \"reads a texture the test project does not carry\";");
             sb.AppendLine("                }");
-            sb.AppendLine("                else if (ClearsOnly(path))");
+            sb.AppendLine("                else if (current && c.ClearsOnly)");
             sb.AppendLine("                {");
             sb.AppendLine("                    r.Status = \"skip\";");
             sb.AppendLine("                    r.Reason = \"clear pass: writes a constant, draws no geometry\";");
@@ -785,7 +780,7 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             sb.AppendLine("                // Either way it is not a pass: a frame with no structure");
             sb.AppendLine("                // cannot show that a transform, a blur or a colour key");
             sb.AppendLine("                // works, which is what this harness is for.");
-            sb.AppendLine("                string missing = UndeclaredUniforms(mat);");
+            sb.AppendLine("                string missing = Current(c, path) ? UndeclaredUniforms(c, mat) : null;");
             sb.AppendLine("                if (missing != null)");
             sb.AppendLine("                {");
             sb.AppendLine("                    r.Status = \"skip\";");
@@ -990,97 +985,22 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             sb.AppendLine("    }");
             sb.AppendLine();
             sb.AppendLine("    /// <summary>");
-            sb.AppendLine("    /// The uniforms the shader reads but its Properties block never declares, or");
-            sb.AppendLine("    /// null when every uniform it reads is reachable from the material.");
-            sb.AppendLine("    ///");
-            sb.AppendLine("    /// A game sets those from a script (CameraFilterPack does it for its whole");
-            sb.AppendLine("    /// family).  A rebuilt material has no way to supply them, so the shader");
-            sb.AppendLine("    /// reads zeros -- and an effect that divides by one of those zeros collapses");
-            sb.AppendLine("    /// to a single colour no matter what its input texture holds.  Reporting it");
-            sb.AppendLine("    /// separately keeps that apart from a shader that is actually wrong.");
+            sb.AppendLine("    /// Use the parsed diagnostics only while this is the same shader.");
             sb.AppendLine("    /// </summary>");
-            sb.AppendLine("    private static string UndeclaredUniforms(Material mat)");
+            sb.AppendLine("    private static bool Current(Case c, string path)");
             sb.AppendLine("    {");
-            sb.AppendLine("        Shader shader = mat.shader;");
-            sb.AppendLine("        if (shader == null) return null;");
-            sb.AppendLine("        string path = AssetDatabase.GetAssetPath(shader);");
-            sb.AppendLine("        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;");
-            sb.AppendLine();
-            sb.AppendLine("        // A material only exposes what Properties declares, so a name that is");
-            sb.AppendLine("        // declared would have answered HasProperty above.  What is left is the");
-            sb.AppendLine("        // body's own reading of an identifier the material cannot reach.");
-            sb.AppendLine("        string text = File.ReadAllText(path);");
-            sb.AppendLine("        int props = text.IndexOf(\"Properties\", StringComparison.Ordinal);");
-            sb.AppendLine("        int program = text.IndexOf(\"HLSLPROGRAM\", StringComparison.Ordinal);");
-            sb.AppendLine("        if (props < 0 || program < 0) return null;");
-            sb.AppendLine();
-            sb.AppendLine("        var declared = new HashSet<string>(StringComparer.Ordinal);");
-            sb.AppendLine("        foreach (System.Text.RegularExpressions.Match m in");
-            sb.AppendLine("                 System.Text.RegularExpressions.Regex.Matches(");
-            sb.AppendLine("                     text.Substring(props, program - props),");
-            sb.AppendLine("                     @\"^\\s*(\\w+)\\s*\\(\",");
-            sb.AppendLine("                     System.Text.RegularExpressions.RegexOptions.Multiline))");
-            sb.AppendLine("            declared.Add(m.Groups[1].Value);");
-            sb.AppendLine();
-            sb.AppendLine("        // A property the material can reach has a value; anything else is a");
-            sb.AppendLine("        // name the game's script used to fill.  Only declarations at file");
-            sb.AppendLine("        // scope count: a `float4 in_POSITION0;` inside a function is a local");
-            sb.AppendLine("        // the body assigns itself, and treating it as a uniform made almost");
-            sb.AppendLine("        // every shader look undriveable.");
-            sb.AppendLine("        string body = text.Substring(program);");
-            sb.AppendLine("        var missing = new List<string>();");
-            sb.AppendLine("        int depth = 0, lineStart = 0;");
-            sb.AppendLine("        for (int i = 0; i < body.Length; i++)");
+            sb.AppendLine("        if (string.IsNullOrEmpty(c.ShaderHash) || !File.Exists(path)) return false;");
+            sb.AppendLine("        using (var sha = System.Security.Cryptography.SHA256.Create())");
             sb.AppendLine("        {");
-            sb.AppendLine("            char ch = body[i];");
-            sb.AppendLine("            if (ch == '\\n')");
-            sb.AppendLine("            {");
-            sb.AppendLine("                if (depth == 0)");
-            sb.AppendLine("                {");
-            sb.AppendLine("                    string line = body.Substring(lineStart, i - lineStart);");
-            sb.AppendLine("                    System.Text.RegularExpressions.Match m =");
-            sb.AppendLine("                        System.Text.RegularExpressions.Regex.Match(line,");
-            sb.AppendLine("                            @\"^\\s*(?:float[1-4]?|half[1-4]?|fixed[1-4]?|int|uint|bool)\\s+(\\w+)\\s*;\");");
-            sb.AppendLine("                    if (m.Success)");
-            sb.AppendLine("                    {");
-            sb.AppendLine("                        string name = m.Groups[1].Value;");
-            sb.AppendLine("                        if (!declared.Contains(name)");
-            sb.AppendLine("                            && !name.StartsWith(\"unity_\", StringComparison.Ordinal)");
-            sb.AppendLine("                            && !name.StartsWith(\"glstate_\", StringComparison.Ordinal)");
-            sb.AppendLine("                            && !mat.HasProperty(name)");
-            sb.AppendLine("                            && !missing.Contains(name))");
-            sb.AppendLine("                            missing.Add(name);");
-            sb.AppendLine("                    }");
-            sb.AppendLine("                }");
-            sb.AppendLine("                lineStart = i + 1;");
-            sb.AppendLine("            }");
-            sb.AppendLine("            else if (ch == '{') depth++;");
-            sb.AppendLine("            else if (ch == '}') depth--;");
+            sb.AppendLine("            byte[] data = System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(path));");
+            sb.AppendLine("            return Convert.ToBase64String(sha.ComputeHash(data)) == c.ShaderHash;");
             sb.AppendLine("        }");
-            sb.AppendLine("        return missing.Count == 0 ? null : string.Join(\", \", missing);");
             sb.AppendLine("    }");
             sb.AppendLine();
-            sb.AppendLine("    /// <summary>");
-            sb.AppendLine("    /// True when the shader's fragment stage reads a vertex-colour interpolator.");
-            sb.AppendLine("    ///");
-            sb.AppendLine("    /// The test geometry is a quad, whose vertex colour is opaque white.  A shader");
-            sb.AppendLine("    /// that multiplies by it writes white and is fine; one that keys on it -- an");
-            sb.AppendLine("    /// outline mask, a progress fill -- writes nothing at all, because the colour");
-            sb.AppendLine("    /// it expects is per-vertex data the game supplies.  That is a limit of the");
-            sb.AppendLine("    /// harness, not a defect in the shader.");
-            sb.AppendLine("    /// </summary>");
-            sb.AppendLine("    private static bool ReadsVertexColor(string shaderPath)");
+            sb.AppendLine("    private static string UndeclaredUniforms(Case c, Material mat)");
             sb.AppendLine("    {");
-            sb.AppendLine("        if (!File.Exists(shaderPath)) return false;");
-            sb.AppendLine("        string text = File.ReadAllText(shaderPath);");
-            sb.AppendLine("        int program = text.IndexOf(\"HLSLPROGRAM\", StringComparison.Ordinal);");
-            sb.AppendLine("        if (program < 0) return false;");
-            sb.AppendLine("        string body = text.Substring(program);");
-            sb.AppendLine("        // A COLOR0 interpolator in the interface, or a local filled from one.");
-            sb.AppendLine("        return body.Contains(\": COLOR0\", StringComparison.Ordinal)");
-            sb.AppendLine("            || body.Contains(\": COLOR1\", StringComparison.Ordinal)");
-            sb.AppendLine("            || body.Contains(\": COLOR2\", StringComparison.Ordinal)");
-            sb.AppendLine("            || body.Contains(\": COLOR3\", StringComparison.Ordinal);");
+            sb.AppendLine("        string[] missing = c.Uniforms.Where(name => !mat.HasProperty(name)).ToArray();");
+            sb.AppendLine("        return missing.Length == 0 ? null : string.Join(\", \", missing);");
             sb.AppendLine("    }");
             sb.AppendLine();
             sb.AppendLine("    /// <summary>");
@@ -1103,33 +1023,6 @@ namespace ShaderRipper.Plugin.AutomatedTesting
             sb.AppendLine("            if (mat.GetTexture(slot) == null) return true;");
             sb.AppendLine("        }");
             sb.AppendLine("        return false;");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine("    /// <summary>");
-            sb.AppendLine("    /// True when the fragment stage returns a constant, ignoring every input.");
-            sb.AppendLine("    ///");
-            sb.AppendLine("    /// `Hidden/SimpleClear` is the archetype: its whole job is to fill the target");
-            sb.AppendLine("    /// with one colour, and the value it uses arrives from the material rather");
-            sb.AppendLine("    /// than from the geometry.  A quad drawn with it produces that colour, or");
-            sb.AppendLine("    /// nothing when the constant is transparent -- neither outcome says anything");
-            sb.AppendLine("    /// about whether the translation is right.");
-            sb.AppendLine("    /// </summary>");
-            sb.AppendLine("    private static bool ClearsOnly(string shaderPath)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        if (!File.Exists(shaderPath)) return false;");
-            sb.AppendLine("        string text = File.ReadAllText(shaderPath);");
-            sb.AppendLine("        int program = text.IndexOf(\"HLSLPROGRAM\", StringComparison.Ordinal);");
-            sb.AppendLine("        if (program < 0) return false;");
-            sb.AppendLine("        string body = text.Substring(program);");
-            sb.AppendLine();
-            sb.AppendLine("        // The fragment entry point must both sample nothing and return a");
-            sb.AppendLine("        // literal.  Either alone is common and legitimate.");
-            sb.AppendLine("        int frag = body.IndexOf(\"frag(\", StringComparison.Ordinal);");
-            sb.AppendLine("        if (frag < 0) return false;");
-            sb.AppendLine("        string fn = body.Substring(frag);");
-            sb.AppendLine("        if (fn.Contains(\".Sample(\", StringComparison.Ordinal)) return false;");
-            sb.AppendLine("        return System.Text.RegularExpressions.Regex.IsMatch(");
-            sb.AppendLine("            fn, @\"=\\s*(?:float[1-4]?)?\\s*\\(?\\s*[\\d.]\");");
             sb.AppendLine("    }");
             sb.AppendLine();
             sb.AppendLine("    /// <summary>Share of pixels that drew anything, their mean brightness, and its spread.</summary>");

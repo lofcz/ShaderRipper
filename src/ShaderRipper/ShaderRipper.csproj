@@ -47,6 +47,7 @@
          uses; it is not part of the solution and is not shipped here. -->
     <InternalsVisibleTo Include="ShaderRipper.Gui" />
     <InternalsVisibleTo Include="ShaderRipper.Plugin.Compute" />
+    <InternalsVisibleTo Include="ShaderRipper.Plugin.AutomatedTesting" />
     <!-- The unit tests live in a separate assembly but exercise internal helpers
          directly; there is no public surface worth widening for them. -->
     <InternalsVisibleTo Include="ShaderRipper.Tests" />

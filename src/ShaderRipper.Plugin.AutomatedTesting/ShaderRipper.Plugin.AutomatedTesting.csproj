@@ -1,8 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Turns the export's own output into a machine-readable test manifest.  It
-         lives in src/ but is still a plugin: nothing references it, and the host only
-         sees it through the plugin directory given on the command line. -->
+    <!-- The host discovers the plugin through its command-line plugin directory. -->
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -13,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ShaderRipper.Tests" />
     <!-- Same rule as the other plugins: the host already has these types loaded, so
          the library must NOT be copied next to the plugin or IShaderRipperPlugin would
          mean two different things and registration would be silently ignored. -->

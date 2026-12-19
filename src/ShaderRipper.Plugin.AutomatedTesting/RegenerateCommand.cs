@@ -46,7 +46,13 @@ namespace ShaderRipper.Plugin.AutomatedTesting
                 return 2;
             }
 
-            List<ExportedShader> shaders = ReadShaders(dir);
+            List<ExportedShader> shaders;
+            try { shaders = ReadShaders(dir); }
+            catch (InvalidDataException e)
+            {
+                Console.Error.WriteLine(e.Message);
+                return 2;
+            }
             List<ExportedMaterial> materials = ReadMaterials(materialsPath);
             if (materials == null)
             {
@@ -99,103 +105,10 @@ namespace ShaderRipper.Plugin.AutomatedTesting
                 catch (UnauthorizedAccessException) { continue; }
 
                 string rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
-                result.Add(new ExportedShader
-                {
-                    Name = ShaderNameOf(text) ?? Path.GetFileNameWithoutExtension(file),
-                    Path = rel,
-                    Properties = ParseProperties(text),
-                });
+                result.Add(new ExportSyntax(text, rel).Shader);
             }
             return result;
         }
-
-        /// <summary>The name on the <c>Shader "..."</c> line, or null.</summary>
-        private static string ShaderNameOf(string text)
-        {
-            var m = System.Text.RegularExpressions.Regex.Match(text, "^\\s*Shader\\s+\"([^\"]+)\"",
-                System.Text.RegularExpressions.RegexOptions.Multiline);
-            return m.Success ? m.Groups[1].Value : null;
-        }
-
-        /// <summary>
-        /// Read the Properties block back into property descriptors.
-        ///
-        /// The emitted line is <c>_Name ("Display", Type) = value</c>, where the type
-        /// decides which of the four shapes the value takes.  Only what a harness needs
-        /// is recovered: the name, the type id, and the default.
-        /// </summary>
-        private static List<ExportedProperty> ParseProperties(string text)
-        {
-            var result = new List<ExportedProperty>();
-
-            var block = System.Text.RegularExpressions.Regex.Match(text,
-                @"^\s*Properties\s*\{(.*?)^\s*\}", System.Text.RegularExpressions.RegexOptions.Multiline |
-                System.Text.RegularExpressions.RegexOptions.Singleline);
-            if (!block.Success) return result;
-
-            foreach (System.Text.RegularExpressions.Match m in
-                     System.Text.RegularExpressions.Regex.Matches(block.Groups[1].Value,
-                @"^\s*(?:\[[^\]]*\]\s*)*(\w+)\s*\(\s*""[^""]*""\s*,\s*(\w+(?:\s*\(\s*\d+\s*\))?)\s*\)\s*=\s*(.+?)\s*$",
-                System.Text.RegularExpressions.RegexOptions.Multiline))
-            {
-                string name = m.Groups[1].Value;
-                string type = m.Groups[2].Value.Trim();
-                string value = m.Groups[3].Value.Trim();
-
-                int id;
-                if (type.StartsWith("Color", StringComparison.OrdinalIgnoreCase)) id = 0;
-                else if (type.StartsWith("Vector", StringComparison.OrdinalIgnoreCase)) id = 1;
-                else if (type.StartsWith("Int", StringComparison.OrdinalIgnoreCase)) id = 2;
-                else if (type.StartsWith("Float", StringComparison.OrdinalIgnoreCase)) id = 2;
-                else if (type.StartsWith("Range", StringComparison.OrdinalIgnoreCase)) id = 3;
-                else id = 4;   // 2D / 3D / Cube
-
-                var prop = new ExportedProperty { Name = name, Type = id };
-                if (id == 4)
-                {
-                    var tex = System.Text.RegularExpressions.Regex.Match(value, "\"([^\"]*)\"");
-                    prop = new ExportedProperty
-                    {
-                        Name = name,
-                        Type = id,
-                        DefaultTexture = tex.Success ? tex.Groups[1].Value : null,
-                    };
-                }
-                else if (value.StartsWith("(", StringComparison.Ordinal))
-                {
-                    prop = new ExportedProperty
-                    {
-                        Name = name,
-                        Type = id,
-                        DefaultValue = ParseVector(value),
-                    };
-                }
-                else
-                {
-                    prop = new ExportedProperty
-                    {
-                        Name = name,
-                        Type = id,
-                        DefaultValue = new[] { ParseFloat(value), 0f, 0f, 0f },
-                    };
-                }
-                result.Add(prop);
-            }
-            return result;
-        }
-
-        private static float[] ParseVector(string value)
-        {
-            var parts = value.Trim('(', ')').Split(',');
-            var result = new float[4];
-            for (int i = 0; i < 4; i++)
-                result[i] = i < parts.Length ? ParseFloat(parts[i]) : 0f;
-            return result;
-        }
-
-        private static float ParseFloat(string s) =>
-            float.TryParse(s.Trim(), System.Globalization.NumberStyles.Float,
-                           System.Globalization.CultureInfo.InvariantCulture, out float v) ? v : 0f;
 
         /// <summary>
         /// Read the material index the exporter wrote.
