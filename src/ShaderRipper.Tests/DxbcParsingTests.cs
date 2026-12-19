@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using ShaderRipper.Ast;
+using ShaderRipper.Emit;
 
 namespace ShaderRipper.Tests;
 
@@ -28,6 +29,30 @@ public class DxbcParsingTests
         Assert.That(args[2].Relative, Is.EqualTo(new Operand.Address(RegKind.R, 3, "r3", 'y', 3)));
         Assert.That(m.Code[1].Args[1].Indexed, Is.True);
         Assert.That(m.Code[1].Args[1].Row, Is.Zero);
+    }
+
+    [Test]
+    public void SaturateAppliesBeforeMirroringAndNeverToTemporaryCopies()
+    {
+        string hlsl = HlslEmitter.Emit(Module.Read("""
+            cs_5_0
+            dcl_temps 2
+            dcl_thread_group 1, 1, 1
+            iadd r0.x, l(3), l(2)
+            mul_sat r0.y, r1.y, r1.y
+            sincos_sat r0.z, r0.w, r0.xyzw
+            ret
+            """)).Hlsl;
+        Assert.That(hlsl, Does.Contain("r0.y = saturate(r1.y * r1.y);"));
+        Assert.That(hlsl, Does.Contain("r0.z = saturate(sin("));
+        Assert.That(hlsl, Does.Contain("r0.w = saturate(cos("));
+        Assert.That(hlsl, Does.Not.Contain("i0.x = asint(r0.x)"));
+        foreach (char lane in "yzw")
+        {
+            int write = hlsl.IndexOf($"r0.{lane} = saturate(", System.StringComparison.Ordinal);
+            int mirror = hlsl.IndexOf($"i0.{lane} = asint(r0.{lane});", System.StringComparison.Ordinal);
+            Assert.That(mirror, Is.GreaterThan(write));
+        }
     }
 
     [Test]

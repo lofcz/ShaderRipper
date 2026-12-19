@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using ShaderRipper.Ast;
 
 namespace ShaderRipper.Emit
@@ -841,7 +840,7 @@ namespace ShaderRipper.Emit
         /// <summary>Statements emitted in place of the instructions a fold consumed.</summary>
         private sealed class Fold
         {
-            public List<string> Lines = new();
+            public List<(string text, Operand dst)> Lines = new();
             public int Consumed = 1;
         }
 
@@ -942,7 +941,7 @@ namespace ShaderRipper.Emit
         {
             var code = _m.Code;
             var head = code[i];
-            if (head.Opcode != "mul" || head.Args.Count < 3) return null;
+            if (head.Saturate || head.Opcode != "mul" || head.Args.Count < 3) return null;
             if (head.Args[0].Kind != RegKind.R) return null;
             if (!TryRowTerm(head, out var t0) || t0.Matrix == null) return null;
 
@@ -964,7 +963,7 @@ namespace ShaderRipper.Emit
                 int j = i + k;
                 if (j >= code.Count || _taken[j]) return null;
                 var ins = code[j];
-                if (ins.Opcode != "mad" || ins.Args.Count < 4) return null;
+                if (ins.Saturate || ins.Opcode != "mad" || ins.Args.Count < 4) return null;
                 if (!Accumulates(ins, acc)) return null;
                 if (!TryRowTerm(ins, out var t)) return null;
                 if (!SameTerm(t, t0, width)) return null;
@@ -1230,7 +1229,7 @@ namespace ShaderRipper.Emit
             {
                 _folded[p.At] = new Fold
                 {
-                    Lines = { matrix ? p.Line : p.Expanded },
+                    Lines = { (matrix ? p.Line : p.Expanded, _m.Code[p.At].Args[0]) },
                     Consumed = p.Steps.Count,
                 };
                 return;
@@ -1242,17 +1241,17 @@ namespace ShaderRipper.Emit
             if (p.KeepSum)
                 _folded[p.Steps[2]] = new Fold
                 {
-                    Lines = { matrix ? p.PartialLine : p.PartialExpanded },
+                    Lines = { (matrix ? p.PartialLine : p.PartialExpanded, _m.Code[p.Steps[2]].Args[0]) },
                 };
 
             if (!p.FoldTail) return;
 
             var fold = new Fold();
-            fold.Lines.Add(matrix ? p.Line : p.Expanded);
+            fold.Lines.Add((matrix ? p.Line : p.Expanded, _m.Code[p.At].Args[0]));
             fold.Consumed = p.Steps.Count;
             foreach (var (at, dst, dm, w, implicitOne) in p.Extras)
             {
-                fold.Lines.Add(CompletionLine(p, dst, dm, w, implicitOne, matrix));
+                fold.Lines.Add((CompletionLine(p, dst, dm, w, implicitOne, matrix), _m.Code[at].Args[0]));
                 fold.Consumed++;
                 _taken[at] = true;
                 _skip.Add(at);
@@ -1297,7 +1296,7 @@ namespace ShaderRipper.Emit
                 for (int k = 0; k < 3 && ok; k++)
                 {
                     var ins = code[i + k];
-                    ok = ins.Opcode == "dp3" && ins.Args.Count >= 3;
+                    ok = !ins.Saturate && ins.Opcode == "dp3" && ins.Args.Count >= 3;
                     if (!ok) break;
                     string dm = DestMask(ins.Args[0]);
                     ok = dm.Length == 1 &&
@@ -1335,7 +1334,8 @@ namespace ShaderRipper.Emit
                 {
                     // The source dots preserve magnitude. A normalization, if any,
                     // follows in separate instructions.
-                    Lines = { $"r{dst}.{lanes} = mul({vecText}, (float3x3){matrix});" },
+                    Lines = { ($"r{dst}.{lanes} = mul({vecText}, (float3x3){matrix});",
+                               Clone(_m.Code[i].Args[0], "." + lanes)) },
                     Consumed = 3,
                 };
                 _skip.Add(i + 1);
@@ -1386,7 +1386,7 @@ namespace ShaderRipper.Emit
 
                     string merged = $"{q.DstText} = UnityObjectToClipPos(" +
                                     $"float4({p.Comp[0]}, {p.Comp[1]}, {p.Comp[2]}, 1.0));";
-                    var lines = new List<string> { merged };
+                    var lines = new List<(string, Operand)> { (merged, qfold.Lines[0].dst) };
                     lines.AddRange(pfold.Lines.Skip(1));      // other completions
                     lines.AddRange(qfold.Lines.Skip(1));
                     _folded[p.At] = new Fold
@@ -1459,7 +1459,7 @@ namespace ShaderRipper.Emit
         {
             t = null;
             one = false;
-            if (ins.Args.Count < 3) return false;
+            if (ins.Saturate || ins.Args.Count < 3) return false;
 
             // `prefix` is for a completion that writes FEWER components than the head
             // -- the usual one being the world position, `o5.xyz = M[3].xyz * v.w +
@@ -2378,7 +2378,6 @@ namespace ShaderRipper.Emit
 
             for (int pc = 0; pc < _m.Code.Count; pc++)
             {
-                int blockStart = _sb.Length;
                 // A component the fold re-reads later but fxc overwrote in between is
                 // captured here, at the last point it still held the row's value.
                 if (_pre.TryGetValue(pc, out var pre))
@@ -2392,8 +2391,11 @@ namespace ShaderRipper.Emit
                 // replaced are skipped.  See `_folded`.
                 if (_folded.TryGetValue(pc, out var fold))
                 {
-                    foreach (string one in fold.Lines) Line(one);
-                    SyncIntegerCopies(blockStart);
+                    foreach (var (text, dst) in fold.Lines)
+                    {
+                        Line(text);
+                        MirrorFloat(dst);
+                    }
                     _r.Instructions += fold.Consumed;
                     _r.Translated += fold.Consumed;
                     continue;
@@ -2405,28 +2407,8 @@ namespace ShaderRipper.Emit
                 _r.Instructions++;
                 int at = _sb.Length;
                 bool ok = Emit(ins);
-                // `_sat` is a result modifier, not an instruction: fxc spells it
-                // `mul_sat`, HLSL spells it `saturate(mul(...))`.  When the
-                // emission was a single assignment line, wrap its right-hand
-                // side; block-shaped emissions (if/loops) are left alone.
-                if (ok && ins.Saturate)
-                {
-                    string written = _sb.ToString(at, _sb.Length - at);
-                    // The captured leading whitespace is the line's *full*
-                    // indentation -- `Line` put it there.  Carrying it into the
-                    // replacement and letting `Line` indent again doubles it,
-                    // which is how these lines ended up four columns deeper than
-                    // their neighbours.
-                    var mm = Regex.Match(written, @"^(\s*)([^=\n]+)= (.+);\r?\n$");
-                    if (mm.Success)
-                    {
-                        _sb.Length = at;
-                        Line($"{mm.Groups[2].Value}= saturate({mm.Groups[3].Value});");
-                    }
-                }
                 if (ok)
                 {
-                    SyncIntegerCopies(blockStart);
                     _r.Translated++;
                 }
                 else
@@ -2446,28 +2428,21 @@ namespace ShaderRipper.Emit
             }
         }
 
-        private static readonly Regex TemporaryWrite =
-            new(@"(?m)^([ \t]*)r(\d+)(\.[xyzw]+)? = ([^;\r\n]+);(\r?\n)");
+        private readonly record struct Destination(Operand Operand, string Name, bool Saturate);
 
-        // Mirror float writes after result modifiers have been applied. An integer
-        // write already copied its bits into rN, so copying it back can lose them.
-        private void SyncIntegerCopies(int start)
+        private void Store(Destination target, string value)
         {
-            if (_intRegs.Count == 0 || _sb.Length == start) return;
-            string lines = _sb.ToString(start, _sb.Length - start);
-            string synced = TemporaryWrite.Replace(lines, match =>
-            {
-                int register = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
-                string lanes = match.Groups[3].Value;
-                string integer = $"i{register}{lanes}";
-                if (!_intRegs.Contains(register) || match.Groups[4].Value == $"asfloat({integer})")
-                    return match.Value;
+            if (target.Saturate) value = $"saturate({value})";
+            Line($"{target.Name} = {value};");
+            MirrorFloat(target.Operand);
+        }
 
-                return $"{match.Value}{match.Groups[1].Value}{integer} = asint(r{register}{lanes});{match.Groups[5].Value}";
-            });
-            if (synced == lines) return;
-            _sb.Length = start;
-            _sb.Append(synced);
+        // Integer instructions already copied their bits into rN. Mirror only
+        // float writes, after applying any result modifier to the original mask.
+        private void MirrorFloat(Operand dst)
+        {
+            if (dst.Kind != RegKind.R || !_intRegs.Contains(dst.Index)) return;
+            Line($"i{dst.Index}{dst.Swizzle} = asint(r{dst.Index}{dst.Swizzle});");
         }
 
         /// <summary>
@@ -3086,7 +3061,7 @@ namespace ShaderRipper.Emit
         ///     arithmetically and -1 vs 1 is the difference between the right ramp
         ///     and its inverse.
         /// </summary>
-        private bool Compare(Instruction ins, string d, List<Operand> a, string op)
+        private bool Compare(Instruction ins, Destination d, List<Operand> a, string op)
         {
             if (a.Count < 3) return false;
             Operand dst = a[0];
@@ -3096,7 +3071,7 @@ namespace ShaderRipper.Emit
             // lane gets 1.0f -- the same truth value without the 0xFFFFFFFF NaN --
             // while a lane that is also read as a number keeps the -1 bit pattern so
             // `iadd`/`itof` chains see the sign the original had.
-            Line($"{d} = {exp} ? {MaskFor(dst, ins)} : 0.0;");
+            Store(d, $"{exp} ? {MaskFor(dst, ins)} : 0.0");
             return true;
         }
 
@@ -3105,7 +3080,7 @@ namespace ShaderRipper.Emit
         /// otherwise.  `<paramref name="logic"/>` is the HLSL operator for the bool
         /// case (`&amp;&amp;`, `||`, `!=` for xor).
         /// </summary>
-        private bool Bitwise(Instruction ins, string d, List<Operand> a, string logic)
+        private bool Bitwise(Instruction ins, Destination d, List<Operand> a, string logic)
         {
             if (a.Count < 3) return false;
             string sym = ins.Opcode switch { "and" => "&", "or" => "|", _ => "^" };
@@ -3127,7 +3102,7 @@ namespace ShaderRipper.Emit
                 {
                     Operand mOp = sm1 != null ? a[1] : a[2];
                     Operand val = sm1 != null ? a[2] : a[1];
-                    Line($"{d} = ({Expr(mOp)} != 0.0) ? {Expr(val)} : 0.0;");
+                    Store(d, $"({Expr(mOp)} != 0.0) ? {Expr(val)} : 0.0");
                     return true;
                 }
             }
@@ -3139,7 +3114,7 @@ namespace ShaderRipper.Emit
             // discard the number entirely.
             if (dst.Kind == RegKind.R && IsMaskLane(a[1]) && IsMaskLane(a[2]))
             {
-                Line($"{d} = ({BoolExpr(a[1])} {logic} {BoolExpr(a[2])}) ? {MaskFor(dst)} : 0.0;");
+                Store(d, $"({BoolExpr(a[1])} {logic} {BoolExpr(a[2])}) ? {MaskFor(dst)} : 0.0");
                 return true;
             }
 
@@ -3152,7 +3127,7 @@ namespace ShaderRipper.Emit
             {
                 Operand mOp = MaskShape(a[1]) != null ? a[1] : a[2];
                 Operand val = mOp == a[1] ? a[2] : a[1];
-                Line($"{d} = ({Expr(mOp)} != 0.0) ? {Expr(val)} : 0.0;");
+                Store(d, $"({Expr(mOp)} != 0.0) ? {Expr(val)} : 0.0");
                 return true;
             }
 
@@ -3178,12 +3153,12 @@ namespace ShaderRipper.Emit
             return mask.All(c => _maskLanes.Contains((o.Index, c)));
         }
 
-        private bool Not(Instruction ins, string d, List<Operand> a)
+        private bool Not(Instruction ins, Destination d, List<Operand> a)
         {
             if (a.Count < 2) return false;
             if (IsBool(a[0]) && IsBool(a[1]))
             {
-                Line($"{d} = !{BoolExpr(a[1])};");
+                Store(d, $"!{BoolExpr(a[1])}");
                 return true;
             }
             IntResult(ins, $"~{AsUInt(a[1])}", unsigned: true);
@@ -3235,8 +3210,8 @@ namespace ShaderRipper.Emit
             if (ins.Opcode is "store_uav_typed" or "store_structured" or "atomic_iadd" or "store_raw")
                 return a[0].Kind == RegKind.G ? StoreGroupShared(ins.Opcode, a) : EmitUavStore(ins.Opcode, a);
 
-            string d = Expr(a[0]);
-            if (d == null) return false;
+            var d = new Destination(a[0], Expr(a[0]), ins.Saturate);
+            if (d.Name == null) return false;
 
             switch (ins.Opcode)
             {
@@ -3305,7 +3280,7 @@ namespace ShaderRipper.Emit
                             IntResult(ins, AsInt(a[1]));
                             return true;
                         }
-                        Line($"{d} = {Expr(a[1])};");
+                        Store(d, Expr(a[1]));
                     }
                     return true;
                 case "movc":
@@ -3318,27 +3293,27 @@ namespace ShaderRipper.Emit
                         !a[2].Negate && !a[2].Abs && !a[3].Negate && !a[3].Abs)
                         IntResult(ins, $"{ConditionBits(condition)} ? {AsInt(a[2])} : {AsInt(a[3])}");
                     else
-                        Line($"{d} = {ConditionBits(condition)} ? {Expr(a[2])} : {Expr(a[3])};");
+                        Store(d, $"{ConditionBits(condition)} ? {Expr(a[2])} : {Expr(a[3])}");
                     return true;
 
-                case "add": Line($"{d} = {Expr(a[1])} + {Expr(a[2])};"); return true;
-                case "dadd": return DoubleAdd(ins, a, d);
-                case "sub": Line($"{d} = {Expr(a[1])} - {Expr(a[2])};"); return true;
-                case "mul": Line($"{d} = {Expr(a[1])} * {Expr(a[2])};"); return true;
-                case "div": Line($"{d} = {Expr(a[1])} / {Expr(a[2])};"); return true;
+                case "add": Store(d, $"{Expr(a[1])} + {Expr(a[2])}"); return true;
+                case "dadd": return DoubleAdd(ins, a, d with { Saturate = false });
+                case "sub": Store(d, $"{Expr(a[1])} - {Expr(a[2])}"); return true;
+                case "mul": Store(d, $"{Expr(a[1])} * {Expr(a[2])}"); return true;
+                case "div": Store(d, $"{Expr(a[1])} / {Expr(a[2])}"); return true;
                 case "mad":
                     {
                         if (a.Count < 4) return false;
                         // A texture transform is one `mad`: `uv * _Tex_ST.xy + _Tex_ST.zw`.
                         string tt = TransformTex(a);
-                        if (tt != null) { Line($"{d} = {tt};"); return true; }
-                        Line($"{d} = {Expr(a[1])} * {Expr(a[2])} + {Expr(a[3])};");
+                        if (tt != null) { Store(d, tt); return true; }
+                        Store(d, $"{Expr(a[1])} * {Expr(a[2])} + {Expr(a[3])}");
                     }
                     return true;
-                case "dp2": Line($"{d} = dot({Expr(a[1], 2)}, {Expr(a[2], 2)});"); return true;
-                case "dp3": Line($"{d} = dot({Expr(a[1], 3)}, {Expr(a[2], 3)});"); return true;
-                case "dp4": Line($"{d} = dot({Expr(a[1], 4)}, {Expr(a[2], 4)});"); return true;
-                case "rcp": Line($"{d} = 1.0 / {Expr(a[1], DestWidth(a[0]))};"); return true;
+                case "dp2": Store(d, $"dot({Expr(a[1], 2)}, {Expr(a[2], 2)})"); return true;
+                case "dp3": Store(d, $"dot({Expr(a[1], 3)}, {Expr(a[2], 3)})"); return true;
+                case "dp4": Store(d, $"dot({Expr(a[1], 4)}, {Expr(a[2], 4)})"); return true;
+                case "rcp": Store(d, $"1.0 / {Expr(a[1], DestWidth(a[0]))}"); return true;
                 case "sincos":
                     // DXBC's sincos has TWO destinations plus the source:
                     //   sincos dst_sin, dst_cos, src
@@ -3359,20 +3334,22 @@ namespace ShaderRipper.Emit
                         bool wantSin = sinOp != null && sinOp.Kind != RegKind.Null;
                         bool wantCos = cosOp != null && cosOp.Kind != RegKind.Null;
 
-                        var pairs = new List<(string dst, string func, int at, char lane)>();
+                        var pairs = new List<(Destination dst, string func, char lane)>();
+                        Destination Component(Operand op, char lane) =>
+                            new(Clone(op, "." + lane), Core(op) + "." + lane, ins.Saturate);
                         if (wantSin)
                         {
                             string m = DestMask(sinOp);
                             m = m.Length > 0 ? m : "xyzw";
                             for (int i = 0; i < m.Length; i++)
-                                pairs.Add((Core(sinOp) + "." + m[i], "sin", i, m[i]));
+                                pairs.Add((Component(sinOp, m[i]), "sin", m[i]));
                         }
                         if (wantCos)
                         {
                             string m = DestMask(cosOp);
                             m = m.Length > 0 ? m : "xyzw";
                             for (int i = 0; i < m.Length; i++)
-                                pairs.Add((Core(cosOp) + "." + m[i], "cos", i, m[i]));
+                                pairs.Add((Component(cosOp, m[i]), "cos", m[i]));
                         }
                         if (pairs.Count == 0) return true;
 
@@ -3391,7 +3368,7 @@ namespace ShaderRipper.Emit
                         }
 
                         bool aliased = srcOp.Kind is RegKind.R or RegKind.V or RegKind.O &&
-                                       pairs.Any(p => p.dst.StartsWith(Core(srcOp) + ".", StringComparison.Ordinal));
+                                       pairs.Any(p => p.dst.Operand.Kind == srcOp.Kind && p.dst.Operand.Index == srcOp.Index);
                         if (aliased)
                         {
                             // Only the lanes that are actually read go through the
@@ -3403,7 +3380,7 @@ namespace ShaderRipper.Emit
                             var tmps = new Dictionary<char, string>();
                             string core = Core(srcOp);
                             string tmpBase = $"_sc{_sincosSeq++}";
-                            foreach (var (_, _, _, lane) in pairs)
+                            foreach (var (_, _, lane) in pairs)
                             {
                                 int at = Math.Min("xyzw".IndexOf(lane), srcSw.Length - 1);
                                 char c = srcSw[at];
@@ -3415,16 +3392,16 @@ namespace ShaderRipper.Emit
                                 Line($"float {name} = {value};");
                                 tmps[c] = name;
                             }
-                            foreach (var (dst, func, _, lane) in pairs)
+                            foreach (var (dst, func, lane) in pairs)
                             {
                                 int at = Math.Min("xyzw".IndexOf(lane), srcSw.Length - 1);
-                                Line($"{dst} = {func}({tmps[srcSw[at]]});");
+                                Store(dst, $"{func}({tmps[srcSw[at]]})");
                             }
                         }
                         else
                         {
-                            foreach (var (dst, func, _, lane) in pairs)
-                                Line($"{dst} = {func}({LaneSrc(lane)});");
+                            foreach (var (dst, func, lane) in pairs)
+                                Store(dst, $"{func}({LaneSrc(lane)})");
                         }
                     }
                     return true;
@@ -3494,7 +3471,7 @@ namespace ShaderRipper.Emit
                         bool unsigned = ins.Opcode is "uge" or "ult";
                         string left = unsigned ? AsUInt(a[1]) : AsInt(a[1]);
                         string right = unsigned ? AsUInt(a[2]) : AsInt(a[2]);
-                        Line($"{d} = ({left} {IntCompare[ins.Opcode]} {right}) ? {MaskFor(a[0])} : 0.0;");
+                        Store(d, $"({left} {IntCompare[ins.Opcode]} {right}) ? {MaskFor(a[0])} : 0.0");
                     }
                     return true;
                 case "imad":
@@ -3539,7 +3516,7 @@ namespace ShaderRipper.Emit
                             };
                             mask = $"({cast})({AsInt(a[1])})";
                         }
-                        Line($"{d} = {mask};");
+                        Store(d, mask);
                     }
                     return true;
                 case "ftoi":
@@ -3561,22 +3538,22 @@ namespace ShaderRipper.Emit
                 // is an antialiasing width (`1 / fwidth(x)`), so leaving them as a
                 // TODO left the next expression reading an uninitialised register.
                 case "deriv_rtx":
-                    Line($"{d} = ddx({Expr(a[1])});");
+                    Store(d, $"ddx({Expr(a[1])})");
                     return true;
                 case "deriv_rty":
-                    Line($"{d} = ddy({Expr(a[1])});");
+                    Store(d, $"ddy({Expr(a[1])})");
                     return true;
                 case "deriv_rtx_coarse":
-                    Line($"{d} = ddx_coarse({Expr(a[1])});");
+                    Store(d, $"ddx_coarse({Expr(a[1])})");
                     return true;
                 case "deriv_rty_coarse":
-                    Line($"{d} = ddy_coarse({Expr(a[1])});");
+                    Store(d, $"ddy_coarse({Expr(a[1])})");
                     return true;
                 case "deriv_rtx_fine":
-                    Line($"{d} = ddx_fine({Expr(a[1])});");
+                    Store(d, $"ddx_fine({Expr(a[1])})");
                     return true;
                 case "deriv_rty_fine":
-                    Line($"{d} = ddy_fine({Expr(a[1])});");
+                    Store(d, $"ddy_fine({Expr(a[1])})");
                     return true;
 
                 case "ftou":
@@ -3635,7 +3612,7 @@ namespace ShaderRipper.Emit
                             1 => "xw", 3 or 5 => "xyzw", 7 => "x", _ => "xyw",
                         };
                         string call = $"{TexName(tex)}.Load({IntCoord(a[1], slots)})";
-                        Line($"{d} = {TextureResult(call, a[0], a[2])};");
+                        Store(d, TextureResult(call, a[0], a[2]));
                     }
                     return true;
 
@@ -3646,12 +3623,12 @@ namespace ShaderRipper.Emit
                 // method name wrong is X4532 ("cannot map expression to vs/ps
                 // instruction"), not a silent difference.
                 case "sample_c":
-                    Line($"{d} = {TexName(a[2].Index)}.SampleCmp({SamplerName(a[3].Index)}, "
-                         + $"{Coord(a[1], a[2].Index)}, {Scalar(a[4])});");
+                    Store(d, $"{TexName(a[2].Index)}.SampleCmp({SamplerName(a[3].Index)}, "
+                         + $"{Coord(a[1], a[2].Index)}, {Scalar(a[4])})");
                     return true;
                 case "sample_c_lz":
-                    Line($"{d} = {TexName(a[2].Index)}.SampleCmpLevelZero({SamplerName(a[3].Index)}, "
-                         + $"{Coord(a[1], a[2].Index)}, {Scalar(a[4])});");
+                    Store(d, $"{TexName(a[2].Index)}.SampleCmpLevelZero({SamplerName(a[3].Index)}, "
+                         + $"{Coord(a[1], a[2].Index)}, {Scalar(a[4])})");
                     return true;
 
                 // A structured-buffer read: the DXBC form is
@@ -3690,7 +3667,7 @@ namespace ShaderRipper.Emit
                         string loc = IntCoord(a[1], TextureDecl(tex)?.Dimension == 5 ? "xyz" : "xy");
                         string sample = IntCoord(a[3], "x");
                         string call = $"{TexName(tex)}.Load({loc}, {sample})";
-                        Line($"{d} = {TextureResult(call, a[0], a[2])};");
+                        Store(d, TextureResult(call, a[0], a[2]));
                     }
                     return true;
 
@@ -3726,19 +3703,19 @@ namespace ShaderRipper.Emit
                     {
                         int w2 = DestWidth(a[0]);
                         string cast = w2 switch { 1 => "float", 2 => "float2", 3 => "float3", _ => "float4" };
-                        Line($"{d} = ({cast})({AsUInt(a[1])});");
+                        Store(d, $"({cast})({AsUInt(a[1])})");
                     }
                     return true;
 
                 default:
                     if (Unary.TryGetValue(ins.Opcode, out var fn))
                     {
-                        Line($"{d} = {fn}({Expr(a[1])});");
+                        Store(d, $"{fn}({Expr(a[1])})");
                         return true;
                     }
                     if (ins.Opcode is "min" or "max")
                     {
-                        Line($"{d} = {ins.Opcode}({Expr(a[1])}, {Expr(a[2])});");
+                        Store(d, $"{ins.Opcode}({Expr(a[1])}, {Expr(a[2])})");
                         return true;
                     }
                     return false;
@@ -3838,7 +3815,7 @@ namespace ShaderRipper.Emit
             return true;
         }
 
-        private bool DoubleAdd(Instruction ins, List<Operand> args, string destination)
+        private bool DoubleAdd(Instruction ins, List<Operand> args, Destination destination)
         {
             if (args.Count != 3 || args.Skip(1).Any(o => Core(o) == null ||
                 o.Swizzle is not (null or ".xyzw" or ".xyxy" or ".zwxy" or ".zwzw"))) return false;
@@ -3871,7 +3848,7 @@ namespace ShaderRipper.Emit
                 words.Add(hi);
             }
             // Both pairs must be read before writing either pair when the operands alias.
-            Line($"{destination} = asfloat(uint{words.Count}({string.Join(", ", words)}));");
+            Store(destination, $"asfloat(uint{words.Count}({string.Join(", ", words)}))");
             _indent--;
             Line("}");
             return true;
@@ -3892,7 +3869,7 @@ namespace ShaderRipper.Emit
             return RemapForMask(texture, mask.Length == 0 ? "xyzw" : mask).Swizzle?.TrimStart('.') ?? "xyzw";
         }
 
-        private bool Sample(string opcode, List<Operand> args, string destination)
+        private bool Sample(string opcode, List<Operand> args, Destination destination)
         {
             int operands = opcode switch { "sample_b" or "sample_l" => 5, "sample_d" => 6, _ => 4 };
             if (args.Count != operands) return false;
@@ -3926,7 +3903,7 @@ namespace ShaderRipper.Emit
             }
 
             string call = $"{TexName(texture)}.{method}({callArgs})";
-            Line($"{destination} = {TextureResult(call, args[0], resource)};");
+            Store(destination, $"{TextureResult(call, args[0], resource)}");
             return true;
         }
 
@@ -3938,7 +3915,7 @@ namespace ShaderRipper.Emit
         /// the byte offset and passes through unchanged.  The resource is declared as
         /// a <c>ByteAddressBuffer</c> by <see cref="DeclareResources"/>.
         /// </summary>
-        private bool LoadRaw(List<Operand> a, string d)
+        private bool LoadRaw(List<Operand> a, Destination d)
         {
             if (a.Count < 3) return false;
             if (a[2].Kind == RegKind.G) return LoadGroupShared(a[0], a[2], a[1], null, d);
@@ -3948,7 +3925,7 @@ namespace ShaderRipper.Emit
             bool isUav = a[2].Kind == RegKind.U;
             int res = a[2].Index;
             string name = isUav ? UavName(res) : TexName(res);
-            Line($"{d} = asfloat({name}.Load{Comps(a[0])}({AsUInt(a[1])}));");
+            Store(d, $"asfloat({name}.Load{Comps(a[0])}({AsUInt(a[1])}))");
             return true;
         }
 
@@ -3963,7 +3940,7 @@ namespace ShaderRipper.Emit
         /// declared as a <c>ByteAddressBuffer</c> and the byte address passes through
         /// unchanged.
         /// </summary>
-        private bool LoadStructured(List<Operand> a, string d)
+        private bool LoadStructured(List<Operand> a, Destination d)
         {
             // dst + index + byteOffset + resource
             if (a.Count < 4) return false;
@@ -4003,7 +3980,7 @@ namespace ShaderRipper.Emit
                 addr = $"{addr} + {AsUInt(a[2])}";
             }
 
-            Line($"{d} = asfloat({(isUav ? UavName(tex) : TexName(tex))}.Load{Comps(a[0])}({addr}));");
+            Store(d, $"asfloat({(isUav ? UavName(tex) : TexName(tex))}.Load{Comps(a[0])}({addr}))");
             return true;
         }
 
@@ -4016,7 +3993,7 @@ namespace ShaderRipper.Emit
                 : $"({index} * {decl.Stride / 4}u + ({AsUInt(offset)} >> 2u))";
         }
 
-        private bool LoadGroupShared(Operand dst, Operand resource, Operand address, Operand offset, string destination)
+        private bool LoadGroupShared(Operand dst, Operand resource, Operand address, Operand offset, Destination destination)
         {
             string index = GroupSharedIndex(resource, address, offset);
             if (index == null) return false;
@@ -4027,7 +4004,7 @@ namespace ShaderRipper.Emit
             if (swizzle.Length != 4) return false;
             var words = mask.Select(lane => $"g{resource.Index}[{index} + {"xyzw".IndexOf(swizzle["xyzw".IndexOf(lane)])}u]");
             string value = mask.Length == 1 ? words.First() : $"uint{mask.Length}({string.Join(", ", words)})";
-            Line($"{destination} = asfloat({value});");
+            Store(destination, $"asfloat({value})");
             return true;
         }
 
@@ -4072,7 +4049,7 @@ namespace ShaderRipper.Emit
         /// A multisampled resource's overload takes the sample count instead of a
         /// mip level, and passes it as the last of four outputs.
         /// </summary>
-        private bool ResInfo(Instruction ins, List<Operand> a, string d)
+        private bool ResInfo(Instruction ins, List<Operand> a, Destination d)
         {
             if (a.Count != 3 || a[2].Kind is not (RegKind.T or RegKind.U)) return false;
             var resource = a[2];
@@ -4114,7 +4091,7 @@ namespace ShaderRipper.Emit
             return true;
         }
 
-        private void WriteResourceQuery(string destination, Operand dst, Operand resource,
+        private void WriteResourceQuery(Destination destination, Operand dst, Operand resource,
                                         string[] values, bool integer, string reciprocal = "")
         {
             string suffix = Comps(dst);
@@ -4128,13 +4105,13 @@ namespace ShaderRipper.Emit
             string value = suffix.Length == 0
                 ? parts.Single()
                 : $"{(integer ? "uint" : "float")}{suffix}({string.Join(", ", parts)})";
-            Line($"{destination} = {(integer ? $"asfloat({value})" : value)};");
+            Store(destination, $"{(integer ? $"asfloat({value})" : value)}");
         }
 
         /// <summary>Distinct temporary name per <c>resinfo</c> in this program.</summary>
         private int _resInfoSeq;
 
-        private bool BufferInfo(List<Operand> args, string destination)
+        private bool BufferInfo(List<Operand> args, Destination destination)
         {
             if (args.Count != 2 || args[1].Kind is not (RegKind.T or RegKind.U)) return false;
             var resource = args[1];
@@ -4149,7 +4126,7 @@ namespace ShaderRipper.Emit
             Line($"uint {count};");
             Line($"{name}.GetDimensions({count});");
             string elements = decl.Structured ? $"{count} / {decl.Stride}u" : count;
-            Line($"{destination} = asfloat({elements});");
+            Store(destination, $"asfloat({elements})");
             return true;
         }
 
