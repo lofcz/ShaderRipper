@@ -21,6 +21,7 @@ internal sealed partial class GlslTranslator
     private bool HasVaryings => _varyings.Count != 0;
     private bool MultipleTargets => !_vertex && (_outs.Count > 1 || _outs.Any(t => t.Field.Shape.Length != 0));
     private string VaryingType => _vertex ? "vs_out" : "vs_in";
+    private string PositionField { get; set; } = "pos";
 
     // Keep each stage's source symbol. A location can link differently named
     // declarations. The field name used inside each function stays local to it.
@@ -112,6 +113,49 @@ internal sealed partial class GlslTranslator
         return value;
     }
 
+    private static int Reserve(bool[] occupied, Variable field, int? required, int preferred = 0)
+    {
+        int width = SlotCount(field), last = occupied.Length - width;
+        bool Free(int start) => start >= 0 && start <= last && !occupied.AsSpan(start, width).Contains(true);
+        int slot = required ?? preferred;
+        if (required == null && !Free(slot))
+            slot = Enumerable.Range(0, occupied.Length).FirstOrDefault(Free, -1);
+        if (!Free(slot))
+            throw new NotSupportedException($"Overlapping or out-of-range interface slots for {field.Name}.");
+        occupied.AsSpan(slot, width).Fill(true);
+        return slot;
+    }
+
+    private void EmitAttributes()
+    {
+        // The HLSLcc semantic in a name is authoritative. Fit anonymous
+        // attributes around these ranges, keeping a matrix or array together.
+        var occupied = new bool[32];
+        var semantics = new Dictionary<Variable, string>();
+        var fallback = new Dictionary<Variable, int>();
+        int slot = 0;
+        foreach (var field in _ins)
+        {
+            string semantic = InputSemantic(field.Name, slot);
+            var (stem, index) = SemanticParts(field.Name, varying: false);
+            if (stem == "TEXCOORD")
+            {
+                Reserve(occupied, field, index.Length == 0 ? 0 : int.Parse(index));
+                semantics.Add(field, semantic);
+            }
+            else if (!semantic.StartsWith("TEXCOORD", StringComparison.Ordinal)) semantics.Add(field, semantic);
+            else fallback.Add(field, slot);
+            slot = checked(slot + SlotCount(field));
+        }
+        foreach (var (field, preferred) in fallback.OrderBy(pair => !pair.Key.AttributeLocation.HasValue))
+            semantics.Add(field, "TEXCOORD" + Reserve(occupied, field, field.AttributeLocation, preferred));
+
+        _prelude.Append("struct appdata\n{\n");
+        foreach (var field in _ins)
+            _prelude.Append($"    {field.Declaration} : {semantics[field]};\n");
+        _prelude.Append("};\n\n");
+    }
+
     private void AllocateTargets()
     {
         // Bind named and explicit outputs first, even when declared after an
@@ -120,13 +164,7 @@ internal sealed partial class GlslTranslator
         foreach (int i in Enumerable.Range(0, _outs.Count).OrderBy(i => _outs[i].Slot < 0))
         {
             var (field, slot) = _outs[i];
-            int width = SlotCount(field), last = occupied.Length - width;
-            if (slot < 0)
-                for (slot = 0; slot <= last && occupied.AsSpan(slot, width).Contains(true); ++slot) { }
-            if (slot > last || occupied.AsSpan(slot, width).Contains(true))
-                throw new NotSupportedException($"Overlapping or out-of-range fragment output {field.Name}.");
-            occupied.AsSpan(slot, width).Fill(true);
-            _outs[i] = new Target(field, slot);
+            _outs[i] = new Target(field, Reserve(occupied, field, slot < 0 ? null : slot));
         }
     }
 
@@ -158,21 +196,13 @@ internal sealed partial class GlslTranslator
     private void EmitInterfaces()
     {
         if (!_vertex) AllocateTargets();
-        if (_vertex && _ins.Count != 0)
-        {
-            _prelude.Append("struct appdata\n{\n");
-            int slot = 0;
-            foreach (var field in _ins)
-            {
-                _prelude.Append($"    {field.Declaration} : {InputSemantic(field.Name, slot)};\n");
-                slot += SlotCount(field);
-            }
-            _prelude.Append("};\n\n");
-        }
+        if (_vertex && _ins.Count != 0) EmitAttributes();
         if (HasVaryings)
         {
-            _prelude.Append("struct ").Append(VaryingType).Append("\n{\n    float4 pos : SV_POSITION;\n");
-            foreach (var varying in _signature ?? _varyings)
+            var fields = _signature ?? _varyings;
+            while (fields.Any(v => v.Field.Name == PositionField)) PositionField += "_";
+            _prelude.Append("struct ").Append(VaryingType).Append($"\n{{\n    float4 {PositionField} : SV_POSITION;\n");
+            foreach (var varying in fields)
                 _prelude.Append($"    {varying.Interpolation}{varying.Field.Declaration} : {varying.Semantic};\n");
             _prelude.Append("};\n\n");
         }

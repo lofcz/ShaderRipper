@@ -15,7 +15,8 @@ internal sealed partial class GlslTranslator
                                ?? Expression?.GetText() ?? "";
     }
 
-    private sealed record Variable(string Type, string Name, Dimension[] Shape, G.InitializerContext Value = null)
+    private sealed record Variable(string Type, string Name, Dimension[] Shape, G.InitializerContext Value = null,
+                                   int? AttributeLocation = null)
     {
         public string Dimensions => string.Concat(Shape.Select(bound => $"[{bound.Value}]"));
         public string Declarator => Name + Dimensions;
@@ -142,7 +143,8 @@ internal sealed partial class GlslTranslator
                         _samplerKind[name] = field.Type;
                     break;
                 case G.IN when _vertex:
-                    _ins.Add(field);
+                    _ins.Add(field with { AttributeLocation = location });
+                    location += SlotCount(field);
                     break;
                 case G.OUT when !_vertex:
                     int slot = name.StartsWith('o') && int.TryParse(name.AsSpan(1), out var target)

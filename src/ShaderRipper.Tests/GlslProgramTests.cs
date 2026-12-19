@@ -161,6 +161,40 @@ public class GlslProgramTests
     }
 
     [Test]
+    public void PositionVaryingDoesNotReplaceSystemPosition()
+    {
+        string text = Program("""
+            #ifdef VERTEX
+            out vec4 pos;
+            void main() { pos=vec4(0.5); gl_Position=vec4(1); }
+            #endif
+            #ifdef FRAGMENT
+            in vec4 pos;
+            out vec4 color;
+            void main() { color=pos+gl_FragCoord; }
+            #endif
+            """);
+        Assert.That(text, Does.Contain("float4 pos_ : SV_POSITION;").And.Contain("float4 pos : TEXCOORD0;")
+            .And.Contain("o.pos_ = o0;").And.Contain("o.pos = pos;")
+            .And.Contain("float4 sv_position = stage_in.pos_;").And.Contain("float4 pos = stage_in.pos;"));
+    }
+
+    [Test]
+    public void AnonymousAttributesAvoidNamedAndExplicitInputSlots()
+    {
+        string text = Program("""
+            #ifdef VERTEX
+            in vec2 coordinates[2];
+            in vec4 in_TEXCOORD1;
+            layout(location=3) in vec4 extra;
+            void main() { gl_Position=vec4(coordinates[0], coordinates[1])+in_TEXCOORD1+extra; }
+            #endif
+            """);
+        Assert.That(text, Does.Contain("float4 in_TEXCOORD1 : TEXCOORD1;")
+            .And.Contain("float4 extra : TEXCOORD3;").And.Contain("float2 coordinates[2] : TEXCOORD4;"));
+    }
+
+    [Test]
     public void LocationAliasesDoNotCollideWithUnusedVertexOutputNames()
     {
         string text = Program("""

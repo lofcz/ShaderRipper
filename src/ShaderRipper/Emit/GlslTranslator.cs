@@ -463,7 +463,7 @@ namespace ShaderRipper.Emit
             if (_usesInstance) body.Append("    uint gl_InstanceID = sv_instance;\n");
             if (_usesSampleId) body.Append("    int gl_SampleID = int(sv_sample_index);\n");
             if (_usesVertex) body.Append("    uint gl_VertexID = sv_vertex;\n");
-            if (_usesSvPosition && varying) body.Append("    float4 sv_position = stage_in.pos;\n");
+            if (_usesSvPosition && varying) body.Append($"    float4 sv_position = stage_in.{PositionField};\n");
             foreach (var field in _ins) body.Append($"    {field.Declaration};\n");
             foreach (var field in _ins) body.Append($"    {field.Name} = v.{field.Name};\n");
 
@@ -545,7 +545,7 @@ namespace ShaderRipper.Emit
         private string StageReturn(bool varying, bool mrt)
         {
             if (_vertex && varying)
-                return "{\n    vs_out o;\n    o.pos = o0;\n" +
+                return $"{{\n    vs_out o;\n    o.{PositionField} = o0;\n" +
                        string.Concat(_varyings.Select(v => $"    o.{v.Field.Name} = {v.Field.Name};\n")) +
                        "    return o;\n}";
             if (mrt)
