@@ -23,11 +23,11 @@ namespace ShaderRipper.Resolve
     internal sealed class CbResolver
     {
         public readonly Dictionary<int, string> CbName = new();
-        public readonly Dictionary<(int cb, int row), string> RowExpr = new();
+        public readonly Dictionary<(int cb, int row), CbPath> RowExpr = new();
         /// <summary>Component count the named member actually declares, per row.</summary>
         public readonly Dictionary<(int cb, int row), int> RowWidth = new();
         /// <summary>Scalar members that occupy one lane of a row: (cb,row,component) -> name.</summary>
-        public readonly Dictionary<(int cb, int row, int comp), string> CompExpr = new();
+        public readonly Dictionary<(int cb, int row, int comp), CbPath> CompExpr = new();
         public readonly Dictionary<int, string> TexName = new();
         public readonly Dictionary<int, int> SamplerTexture = new();
         public readonly Dictionary<int, List<(string name, string type)>> GlobalsDecl = new();
@@ -65,8 +65,7 @@ namespace ShaderRipper.Resolve
         private bool InTable(string name)
         {
             if (_nameTable.Contains(name)) return true;
-            int i = name.IndexOf('[');
-            if (i > 0 && _nameTable.Contains(name.Substring(0, i))) return true;
+            if (CbPath.Parse(name) is { Name: { } root, Column: not null } && _nameTable.Contains(root)) return true;
             // Unity's own runtime falls back to its hard-coded built-in tables
             // when a name index is not in the pass table (see
             // ReconstructParamNamesFromTable / GetBuiltinVectorParamName in
@@ -325,13 +324,11 @@ namespace ShaderRipper.Resolve
                 {
                     var m = UnityCbuffers.Find(cbname, row);
                     bool known = m != null && (r.InTable(m.Name) || r.ConfirmedCb.Contains(d.Register));
-                    string expr = known
-                        ? (m.IsMatrix ? MatrixColumn(m.Name, row - m.Row, m.Rows) : m.Name) : null;
-
-                    if (expr != null && (m.FillsRow || m.IsMatrix) &&
+                    if (known && (m.FillsRow || m.IsMatrix) &&
                         !UnityCbuffers.RowIsShared(cbname, row))
                     {
-                        r.RowExpr[(d.Register, row)] = expr;
+                        r.RowExpr[(d.Register, row)] = m.IsMatrix
+                            ? CbPath.Matrix(m.Name, row - m.Row) : CbPath.Parse(m.Name);
                         r.RowWidth[(d.Register, row)] = m.IsMatrix ? 4 : m.IsScalar ? 1 : m.IsVector ? 3 : 4;
                         r.NoteNamed(d.Register, m);
                         continue;
@@ -347,9 +344,8 @@ namespace ShaderRipper.Resolve
                         if (lane == null || !(r.InTable(lane.Name) || r.ConfirmedCb.Contains(d.Register))) continue;
                         r.CompExpr[(d.Register, row, c)] = lane.IsMatrix
                             // Component c of a matrix column is M[<that row>][<column>].
-                            ? $"{lane.Name}[{c - lane.Col}].{"xyzw"[row - lane.Row]}"
-                            : lane.Span == 1 ? lane.Name
-                            : lane.Name + "." + "xyzw"[c - lane.Col];
+                            ? CbPath.Matrix(lane.Name, c - lane.Col) with { Lane = "xyzw"[row - lane.Row] }
+                            : CbPath.Parse(lane.Name) with { Lane = lane.Span == 1 ? null : "xyzw"[c - lane.Col] };
                         r.NoteNamed(d.Register, lane);
                     }
                 }
@@ -404,7 +400,7 @@ namespace ShaderRipper.Resolve
                                 continue;
                             var mem = pcb.Members.FirstOrDefault(mm => mm.offset == row * 16);
                             if (string.IsNullOrEmpty(mem.name) || mem.dim != 4) continue;
-                            r.RowExpr[key] = mem.name;
+                            r.RowExpr[key] = CbPath.Parse(mem.name);
                             r.RowWidth[key] = 4;
                             if (!r.GlobalsDecl.TryGetValue((int)d.Register, out var gdecls))
                                 r.GlobalsDecl[(int)d.Register] = gdecls = new List<(string name, string type)>();
@@ -767,7 +763,7 @@ namespace ShaderRipper.Resolve
                         {
                             if (!rows.Contains(row + k)) continue;
                             if (fillOnly && RowTaken(row + k)) continue;
-                            RowExpr[(d.Register, row + k)] = MatrixColumn(m.Name, k, n);
+                            RowExpr[(d.Register, row + k)] = CbPath.Matrix(m.Name, k);
                             RowWidth[(d.Register, row + k)] = 4;
                             used++;
                         }
@@ -788,7 +784,7 @@ namespace ShaderRipper.Resolve
                     {
                         if (!rows.Contains(row + k)) continue;
                         if (fillOnly && RowTaken(row + k)) continue;
-                        RowExpr[(d.Register, row + k)] = MatrixColumn(m.Name, k, n);
+                        RowExpr[(d.Register, row + k)] = CbPath.Matrix(m.Name, k);
                         RowWidth[(d.Register, row + k)] = 4;
                         used++;
                     }
@@ -817,7 +813,7 @@ namespace ShaderRipper.Resolve
                 if (w == 4 && col == 0)
                 {
                     if (fillOnly && RowTaken(row)) continue;
-                    RowExpr[(d.Register, row)] = m.Name;
+                    RowExpr[(d.Register, row)] = CbPath.Parse(m.Name);
                     RowWidth[(d.Register, row)] = 4;
                     if (!fillOnly || !Declared(m.Name)) decls.Add((m.Name, Ty(4)));
                 }
@@ -828,7 +824,7 @@ namespace ShaderRipper.Resolve
                     {
                         if (fillOnly && CompExpr.ContainsKey((d.Register, row, col + k))) continue;
                         CompExpr[(d.Register, row, col + k)] =
-                            w == 1 ? m.Name : m.Name + "." + "xyzw"[k];
+                            CbPath.Parse(m.Name) with { Lane = w == 1 ? null : "xyzw"[k] };
                         any = true;
                     }
                     if (!any) continue;
@@ -958,7 +954,7 @@ namespace ShaderRipper.Resolve
                         {
                             if (!rows.Contains(row + k)) continue;
                             if (RowTaken(row + k)) continue;
-                            RowExpr[(d.Register, row + k)] = MatrixColumn(mname, k, n);
+                            RowExpr[(d.Register, row + k)] = CbPath.Matrix(mname, k);
                             RowWidth[(d.Register, row + k)] = 4;
                             used++;
                         }
@@ -977,7 +973,7 @@ namespace ShaderRipper.Resolve
 
                 if (w == 4 && col == 0)
                 {
-                    RowExpr[(d.Register, row)] = mname;
+                    RowExpr[(d.Register, row)] = CbPath.Parse(mname);
                     RowWidth[(d.Register, row)] = 4;
                     decls.Add((mname, "float4"));
                 }
@@ -985,7 +981,7 @@ namespace ShaderRipper.Resolve
                 {
                     for (int k = 0; k < w; k++)
                         CompExpr[(d.Register, row, col + k)] =
-                            w == 1 ? mname : mname + "." + "xyzw"[k];
+                            CbPath.Parse(mname) with { Lane = w == 1 ? null : "xyzw"[k] };
                     decls.Add((mname, w == 1 ? "float" : w == 2 ? "float2" : "float3"));
                 }
                 mapped++;
@@ -1054,7 +1050,7 @@ namespace ShaderRipper.Resolve
             }
             var ordered = rows.OrderBy(x => x).ToList();
             for (int i = 0; i < ordered.Count; i++)
-                RowExpr[(d.Register, ordered[i])] = named[i];
+                RowExpr[(d.Register, ordered[i])] = CbPath.Parse(named[i]);
             GlobalsDecl[(int)d.Register] = named.Select(n => (n, "float4")).ToList();
             FullyMapped.Add(d.Register);
             Notes.Add($"// $Globals cb{d.Register}: rows mapped in property declaration order ["
@@ -1066,11 +1062,9 @@ namespace ShaderRipper.Resolve
         /// both denote the matrix's first row.  Conflict detection only cares whether
         /// two names denote the same member, so a spelling difference is not a conflict.
         /// </summary>
-        private static bool SameMember(string a, string b)
+        private static bool SameMember(CbPath left, CbPath right)
         {
-            if (a == b) return true;
-            var left = CbPath.Parse(a);
-            var right = CbPath.Parse(b);
+            if (left == right) return true;
             return left.Name != null && left.Base == right.Base &&
                    left.Lane == null && right.Lane == null &&
                    left.Column.GetValueOrDefault() == 0 && right.Column.GetValueOrDefault() == 0;
@@ -1128,6 +1122,7 @@ namespace ShaderRipper.Resolve
                 int row = kv.Key.Item1, col = kv.Key.Item2;
                 if (!rows.Contains(row)) continue;
                 var (expr, comps) = kv.Value;
+                if (expr.Name == null) return false;
                 if (RowExpr.TryGetValue((reg, row), out var have) && !SameMember(have, expr))
                 {
                     if (Environment.GetEnvironmentVariable("SHADERRIP_CBDBG") == "1")
@@ -1137,7 +1132,7 @@ namespace ShaderRipper.Resolve
                 if (col == 0 && comps == 4) continue;
                 for (int k = 0; k < comps; k++)
                     if (CompExpr.TryGetValue((reg, row, col + k), out var haveLane) &&
-                        !SameMember(haveLane, comps == 1 ? expr : expr + "." + "xyzw"[k]))
+                        !SameMember(haveLane, comps == 1 ? expr : expr with { Lane = "xyzw"[k] }))
                     {
                         if (Environment.GetEnvironmentVariable("SHADERRIP_CBDBG") == "1")
                             Console.Error.WriteLine($"[tmpconflict] r{row}.{k} have={haveLane} calc={expr}");
@@ -1156,6 +1151,7 @@ namespace ShaderRipper.Resolve
                 int row = kv.Key.Item1, col = kv.Key.Item2;
                 if (!rows.Contains(row)) continue;
                 var (expr, comps) = kv.Value;
+                if (expr.Name == null) return false;
                 bool wrote = false;
                 if (col == 0 && comps == 4 &&
                     (!RowExpr.TryGetValue((reg, row), out var prev) || SameMember(prev, expr)))
@@ -1168,10 +1164,10 @@ namespace ShaderRipper.Resolve
                 {
                     for (int k = 0; k < comps; k++)
                         if (CompExpr.TryAdd((reg, row, col + k),
-                                comps == 1 ? expr : expr + "." + "xyzw"[k])) wrote = true;
+                                comps == 1 ? expr : expr with { Lane = "xyzw"[k] })) wrote = true;
                 }
                 if (!wrote) continue;
-                string nm = expr.Contains('[') ? expr.Substring(0, expr.IndexOf('[')) : expr;
+                string nm = expr.Name;
                 string ty = types.TryGetValue(nm, out var t0) ? t0
                     : comps == 1 ? "float" : comps == 2 ? "float2" : comps == 3 ? "float3" : "float4";
                 int at = decls.FindIndex(x => x.Item1 == nm);
@@ -1235,7 +1231,7 @@ namespace ShaderRipper.Resolve
                 if (!lhs.TryGetValue(row, out var l) || !rhs.TryGetValue(row, out var r)) continue;
                 if (!(l.Contains('z') && l.Contains('w') && r.Contains('x') && r.Contains('y'))) continue;
 
-                RowExpr[(d.Register, row)] = "_ClipRect";
+                RowExpr[(d.Register, row)] = CbPath.Parse("_ClipRect");
                 RowWidth[(d.Register, row)] = 4;
                 if (!GlobalsDecl.TryGetValue((int)d.Register, out var decls))
                     GlobalsDecl[(int)d.Register] = decls = new List<(string name, string type)>();
@@ -1304,8 +1300,8 @@ namespace ShaderRipper.Resolve
                         var scale = prog.Code[j];
                         if (scale.Opcode == "mul" && scale.Args.Skip(1).Any(operand =>
                             operand.Kind == RegKind.Cb &&
-                            (RowExpr.GetValueOrDefault((operand.Index, operand.Row)) == "unity_ProbeVolumeSizeInv" ||
-                             CompExpr.GetValueOrDefault((operand.Index, operand.Row, 0)) == "unity_ProbeVolumeSizeInv.x")))
+                            (RowExpr.GetValueOrDefault((operand.Index, operand.Row)) == new CbPath("unity_ProbeVolumeSizeInv") ||
+                             CompExpr.GetValueOrDefault((operand.Index, operand.Row, 0)) == new CbPath("unity_ProbeVolumeSizeInv", Lane: 'x'))))
                         {
                             yield return (register, "unity_ProbeVolumeSH");
                             break;
@@ -1394,7 +1390,7 @@ namespace ShaderRipper.Resolve
         private string ConstantMember(Operand operand, string swizzle) =>
             operand.Kind == RegKind.Cb && !operand.Negate && !operand.Abs &&
             operand.Swizzle?.StartsWith(swizzle, StringComparison.Ordinal) == true &&
-            RowExpr.TryGetValue((operand.Index, operand.Row), out string name) ? name : null;
+            RowExpr.TryGetValue((operand.Index, operand.Row), out var path) && path.Plain ? path.Name : null;
 
         private static bool IsScale(Operand scale, Operand offset) =>
             scale.Kind == RegKind.Cb && !scale.Negate && !scale.Abs &&

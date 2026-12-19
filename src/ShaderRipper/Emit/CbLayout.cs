@@ -310,11 +310,11 @@ namespace ShaderRipper.Emit
                 // row-level answer alone would have to drop those names.
                 var names = new Dictionary<int, CbPath>();
                 foreach (var kv in cb.RowExpr.Where(k => k.Key.cb == reg))
-                    names[kv.Key.row] = CbPath.Parse(kv.Value);
+                    names[kv.Key.row] = kv.Value;
 
                 var lanes = new Dictionary<(int row, int col), CbPath>();
                 foreach (var kv in cb.CompExpr.Where(k => k.Key.cb == reg))
-                    lanes[(kv.Key.row, kv.Key.comp)] = CbPath.Parse(kv.Value);
+                    lanes[(kv.Key.row, kv.Key.comp)] = kv.Value;
 
                 // A buffer Unity itself defines has a published layout.  Where this
                 // program reads only part of a row -- a vertex shader that touches
@@ -337,7 +337,7 @@ namespace ShaderRipper.Emit
                 // A row named both as a whole and lane by lane would be declared
                 // twice over the same bytes; the wider member keeps the name and the
                 // narrower spelling is redirected through it.
-                var clashes = OverlapRenames(members);
+                var clashes = OverlapPaths(members);
                 if (clashes.Count > 0)
                 {
                     foreach (var kv in clashes)
@@ -345,7 +345,7 @@ namespace ShaderRipper.Emit
                         var gone = members.FirstOrDefault(m => m.Name == kv.Key);
                         if (gone != null) members.Remove(gone);
                         foreach (var r in rows.Where(r => r.Value.Member == new CbPath(kv.Key)).ToList())
-                            rows[r.Key] = new(CbPath.Parse(kv.Value));
+                            rows[r.Key] = new(kv.Value);
                     }
                     members = RemoveOverlaps(members);
                 }
@@ -657,10 +657,13 @@ namespace ShaderRipper.Emit
         ///
         /// Keyed by name because that is what the emitted bodies spell.
         /// </summary>
-        public static Dictionary<string, string> OverlapRenames(IEnumerable<CbLayout.Member> members)
+        public static Dictionary<string, string> OverlapRenames(IEnumerable<CbLayout.Member> members) =>
+            OverlapPaths(members).ToDictionary(k => k.Key, k => k.Value.ToString(), StringComparer.Ordinal);
+
+        private static Dictionary<string, CbPath> OverlapPaths(IEnumerable<CbLayout.Member> members)
         {
             var list = members.OrderBy(m => m.Row).ThenBy(m => m.Col).ToList();
-            var renames = new Dictionary<string, string>(StringComparer.Ordinal);
+            var renames = new Dictionary<string, CbPath>(StringComparer.Ordinal);
             var occupied = new Dictionary<int, Member>();
 
             void Take(Member m)
@@ -686,9 +689,8 @@ namespace ShaderRipper.Emit
                 // Read it through the winner: a matrix or array is indexed, a vector
                 // is swizzled, and a scalar is itself.
                 renames[m.Name] = host.IsArray
-                    ? $"{host.Name}[{m.Row - host.Row}].{"xyzw"[m.Col]}"
-                    : TypeComps(host.Type) == 1 ? host.Name
-                    : $"{host.Name}.{"xyzw"[m.Col - host.Col]}";
+                    ? new(host.Name, Column: m.Row - host.Row, Lane: "xyzw"[m.Col])
+                    : new(host.Name, Lane: TypeComps(host.Type) == 1 ? null : "xyzw"[m.Col - host.Col]);
             }
             return renames;
         }

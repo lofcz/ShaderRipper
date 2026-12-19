@@ -45,7 +45,7 @@ public class LayoutConcurrencyTests
                     for (int j = 0; j < 512; j++)
                     {
                         var map = TmpLayouts.Match(4, ["A", "B", "C", "D"], [0, 3], out _);
-                        if (map?.Count != 4 || map[(3, 0)].expr != "D")
+                        if (map?.Count != 4 || map[(3, 0)].expr != new CbPath("D"))
                             throw new InvalidDataException("Reader observed an incomplete layout.");
                     }
                 }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);

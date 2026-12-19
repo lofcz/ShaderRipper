@@ -126,7 +126,7 @@ namespace ShaderRipper.Resolve
         /// Pick a layout for a <c>$Globals</c> program and expand it into
         /// (row, col) -> (expression, component count); null when nothing is credible.
         /// </summary>
-        public static Dictionary<(int row, int col), (string expr, int comps)> Match(
+        public static Dictionary<(int row, int col), (CbPath expr, int comps)> Match(
             int declaredRows, ICollection<string> nameTable, SortedSet<int> readRows, out Layout chosen,
             IReadOnlyDictionary<string, int> anchors = null)
         {
@@ -177,7 +177,7 @@ namespace ShaderRipper.Resolve
         /// shader already confirmed the layout, and a <c>$Globals</c> layout follows
         /// declaration order, so equal sizes mean an equal layout.
         /// </summary>
-        public static Dictionary<(int row, int col), (string expr, int comps)> MapFrom(
+        public static Dictionary<(int row, int col), (CbPath expr, int comps)> MapFrom(
             Layout lay, int declaredRows, SortedSet<int> readRows)
         {
             if (lay == null || readRows == null || readRows.Count == 0) return null;
@@ -187,9 +187,9 @@ namespace ShaderRipper.Resolve
             return BuildMap(lay);
         }
 
-        private static Dictionary<(int, int), (string, int)> BuildMap(Layout best)
+        private static Dictionary<(int, int), (CbPath, int)> BuildMap(Layout best)
         {
-            var map = new Dictionary<(int, int), (string, int)>();
+            var map = new Dictionary<(int, int), (CbPath, int)>();
             foreach (var m in best.Members)
             {
                 int mrows = Rows(m.Type);
@@ -199,7 +199,7 @@ namespace ShaderRipper.Resolve
                     if (m.Offset % 16 != 0) continue;
                     for (int k = 0; k < mrows; k++)
                     {
-                        map[(r0 + k, 0)] = ($"{m.Name}[{k}]", 4);
+                        map[(r0 + k, 0)] = (CbPath.Matrix(m.Name, k), 4);
                     }
                     continue;
                 }
@@ -210,10 +210,10 @@ namespace ShaderRipper.Resolve
                 int row = m.Offset / 16, col = (m.Offset % 16) / 4;
                 if (col + comps > 4) continue;
 
-                if (comps == 4 && col == 0) map[(row, 0)] = (m.Name, 4);
+                if (comps == 4 && col == 0) map[(row, 0)] = (CbPath.Parse(m.Name), 4);
                 else
                     for (int k = 0; k < comps; k++)
-                        map[(row, col + k)] = (m.Name, comps);
+                        map[(row, col + k)] = (CbPath.Parse(m.Name), comps);
             }
 
             return map;

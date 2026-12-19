@@ -15,6 +15,13 @@ internal readonly record struct CbPath(string Name, int? Element = null, int? Co
         (Element is int e ? $"[{e}]" : "") + (Column is int c ? $"[{c}]" : "") +
         (Lane is char lane ? $".{lane}" : "");
 
+    public static CbPath Matrix(string name, int column)
+    {
+        var path = Parse(name);
+        return path.Name != null && path.Element == null && path.Lane == null
+            ? new(path.Name, path.Column, column) : default;
+    }
+
     public static bool IsIdentifier(string text) => !string.IsNullOrEmpty(text)
         && (char.IsAsciiLetter(text[0]) || text[0] == '_')
         && text.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');

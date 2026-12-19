@@ -92,9 +92,9 @@ public class DxbcParsingTests
         var cb = CbResolver.Resolve(m, [], null);
         for (int i = 0; i < 2; i++)
         {
-            cb.CompExpr[(i, 0, 0)] = "x.x";
-            cb.CompExpr[(i, 0, 1)] = "x.y";
-            cb.CompExpr[(i, 0, 2)] = "_Extra";
+            cb.CompExpr[(i, 0, 0)] = CbPath.Parse("x.x");
+            cb.CompExpr[(i, 0, 1)] = CbPath.Parse("x.y");
+            cb.CompExpr[(i, 0, 2)] = CbPath.Parse("_Extra");
         }
         var layout = CbLayout.Build(m, cb, standalone: true);
         Assert.That(layout.Row(1, 0), Does.Contain("x_cb1.x, x_cb1.y, _Extra_cb1"));

@@ -28,7 +28,7 @@ ret
             matrixRows: new Dictionary<string, int> { ["_PreviousTransform"] = 4 });
         module.Cb.CbName[0] = "$Globals";
         for (int row = 0; row < 4; row++)
-            module.Cb.RowExpr[(0, row)] = $"_PreviousTransform[{row}]";
+            module.Cb.RowExpr[(0, row)] = CbPath.Parse($"_PreviousTransform[{row}]");
 
         var program = HlslEmitter.Emit(module, standalone: true);
         Assert.That(program.Hlsl, Does.Contain("float4x4 _PreviousTransform : packoffset(c0.x);")
@@ -51,7 +51,7 @@ ret
 """);
         module.Cb = CbResolver.Resolve(module, Array.Empty<string>(), null);
         for (int row = 0; row < 4; row++)
-            module.Cb.RowExpr[(0, row)] = $"_Vectors[{row}]";
+            module.Cb.RowExpr[(0, row)] = CbPath.Parse($"_Vectors[{row}]");
 
         var program = HlslEmitter.Emit(module, standalone: true);
         Assert.That(program.Hlsl, Does.Contain("float4 _Vectors[4] : packoffset(c0.x);"));
@@ -103,8 +103,8 @@ ret
         module.Cb = CbResolver.Resolve(module, Array.Empty<string>(), null);
         module.Cb.CbName[0] = "$Globals";
         module.Cb.CbName[1] = "$Globals";
-        module.Cb.RowExpr[(0, 3)] = "_Tint";
-        module.Cb.RowExpr[(1, 1)] = "_Tint";
+        module.Cb.RowExpr[(0, 3)] = CbPath.Parse("_Tint");
+        module.Cb.RowExpr[(1, 1)] = CbPath.Parse("_Tint");
 
         var program = HlslEmitter.Emit(module, standalone: true);
         Assert.That(program.Hlsl, Does.Contain("float4 _Tint : packoffset(c3.x);")
