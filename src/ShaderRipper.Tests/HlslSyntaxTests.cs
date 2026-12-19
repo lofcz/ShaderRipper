@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using ShaderRipper.Emit;
 using ShaderRipper.Plugins.Hlsl;
@@ -6,6 +7,16 @@ namespace ShaderRipper.Tests;
 
 public class HlslSyntaxTests
 {
+    [TestCase(" // preamble\r\nfloat x; /* gap */ float y; \r\n// end\r\n")]
+    [TestCase("/* only a comment */")]
+    [TestCase("#include \"header\"\n\nfloat4 f() { return 1; } // trailing\n")]
+    public void PluginItemsPreserveAllTriviaExactlyOnce(string source)
+    {
+        var items = HlslItems.Split(source, out int errors);
+        Assert.That(errors, Is.Zero);
+        Assert.That(string.Concat(items.Select(item => item.Text)), Is.EqualTo(source));
+    }
+
     [Test]
     public void SameLineItemsAndAttributesKeepTheirOwnSpans()
     {
@@ -14,8 +25,9 @@ public class HlslSyntaxTests
                 struct Fake { float x; };
             float a; float b; [domain("tri")] float f() { [unroll(2)] for (int i=0;i<2;++i) {} return a; }
             """;
-        var items = HlslTree.Split(source, out int errors);
-        Assert.That(errors, Is.Zero);
+        var document = HlslTree.Parse(source);
+        var items = HlslTree.Split(document);
+        Assert.That(document.Errors, Is.Zero);
         Assert.That(items, Has.Count.EqualTo(4));
         Assert.That(items[1].Text, Is.EqualTo("float a;"));
         Assert.That(items[2].Text, Is.EqualTo("float b;"));

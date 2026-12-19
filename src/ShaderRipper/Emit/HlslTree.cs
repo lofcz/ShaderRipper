@@ -146,7 +146,19 @@ namespace ShaderRipper.Emit
         {
             var document = Parse(hlsl);
             parseErrors = document.Errors;
-            return Split(document);
+            var items = Split(document);
+            if (parseErrors != 0) return items;
+            // Public plugin items partition the entire input. The first item owns
+            // the preamble and each item owns the gap before the next declaration.
+            if (items.Count == 0 && document.Source.Length > 0)
+                return [new() { Kind = "raw", Text = document.Source }];
+            for (int i = 0; i < items.Count; ++i)
+            {
+                int start = i == 0 ? 0 : items[i].Node.Start.StartIndex;
+                int end = i + 1 == items.Count ? document.Source.Length : items[i + 1].Node.Start.StartIndex;
+                items[i].Text = document.Source[start..end];
+            }
+            return items;
         }
 
         public static List<Item> Split(Document document)
