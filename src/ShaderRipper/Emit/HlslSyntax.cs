@@ -65,11 +65,10 @@ internal static class HlslSyntax
                 foreach (var (reference, binding) in References(function))
                     if (binding == null) yield return reference;
             }
-            else if (item.declaration()?.variableDecl() is { } declaration)
+            else if (item.declaration() is { } declaration)
             {
-                foreach (var variable in declaration.variableDeclaratorList().variableDeclarator())
-                    if (variable.initializer() is { } value)
-                        foreach (var reference in HlslTree.Descendants<IdentifierExprContext>(value)) yield return reference;
+                foreach (var reference in HlslTree.Descendants<IdentifierExprContext>(declaration))
+                    yield return reference;
             }
         }
     }

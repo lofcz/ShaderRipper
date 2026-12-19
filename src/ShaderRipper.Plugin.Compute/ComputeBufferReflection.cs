@@ -1,4 +1,5 @@
-using System.Text.RegularExpressions;
+using Antlr4.Runtime;
+using static ShaderRipper.HlslParser;
 using ShaderRipper.Data;
 using ShaderRipper.Emit;
 
@@ -8,47 +9,103 @@ internal static class ComputeBufferReflection
 {
     private const string Components = "xyzw";
     private const int MaxBufferSize = 65536;
-    private static readonly Regex Identifier = new(@"\A[A-Za-z_][A-Za-z0-9_]*\z");
+    internal static int PositionalRows(CbufferDeclContext buffer, int register)
+    {
+        if (buffer == null || register < 0 || buffer.IDENT().GetText() != $"CB{register}" ||
+            buffer.registerSpec()?.registerSlot() is not [var slot] || slot.GetText() != $"b{register}" ||
+            buffer.cbufferBody().ppLine().Length != 0 ||
+            buffer.cbufferBody().cbufferMember() is not [var member] ||
+            member.fullySpecifiedType().GetText() != "float4" || member.packoffsetSpec() != null) return 0;
+        var variable = member.variableDeclarator();
+        if (variable.IDENT().GetText() != $"cb{register}" || variable.registerSpec() != null ||
+            variable.initializer() != null) return 0;
+        return HlslDeclarations.ArraySize(variable);
+    }
 
     private readonly record struct Lane(string Expression, string ScalarType, int Width, int Component);
 
     public static (string Hlsl, bool Restored) Apply(string hlsl,
                                                      IReadOnlyDictionary<int, AssetConstantBuffer> buffers)
     {
+        if (buffers.Count == 0) return (hlsl, false);
+        var doc = HlslTree.Parse(hlsl);
+        if (doc.Errors != 0 || doc.Nodes<PpLineContext>().Any(pp => HlslTree.Include(pp.GetText()) == null))
+            return (hlsl, false);
+
+        var reserved = doc.Tokens.GetTokens().Where(t => t.Type == IDENT)
+            .Select(t => t.Text).ToHashSet(StringComparer.Ordinal);
+        var reads = HlslSyntax.FreeReferences(doc).ToLookup(r => r.GetText(), StringComparer.Ordinal);
+        var declarations = doc.Root.externalItem().Select(item => item.declaration()?.cbufferDecl())
+            .Where(cb => cb != null).ToLookup(cb => cb.IDENT().GetText(), StringComparer.Ordinal);
+        var edits = new HlslEdits(hlsl);
         bool restored = false;
         foreach (var (register, buffer) in buffers)
         {
-            string raw = $"cb{register}";
-            // Match the positional declaration emitted by HlslEmitter. Rewrite its
-            // reads first and retain the original buffer if any read is unresolved.
-            var declaration = Regex.Match(hlsl,
-                $@"(?m)^cbuffer CB{register} : register\(b{register}\)\s*\{{\s*float4 {raw}\[(\d+)\];\s*\}};");
-            if (!declaration.Success || !int.TryParse(declaration.Groups[1].Value, out int rows))
-                continue;
+            if (declarations[$"CB{register}"].ToArray() is not [var cb]) continue;
+            int rows = PositionalRows(cb, register);
+            if (rows == 0 || !TryBuildLayout(buffer, rows, reserved, out var lanes, out var members)) continue;
 
-            if (!TryBuildLayout(buffer, rows, hlsl, out var lanes, out var members)) continue;
-
-            int end = declaration.Index + declaration.Length;
-            string original = hlsl[end..];
-            string indexed = $@"\b{raw}\s*\[";
-            string rewritten = Regex.Replace(original, indexed +
-                @"\s*(\d+)\s*\](?:\.([xyzw]{1,4})\b)?(?![\w.\[])", match =>
+            // Resolve every use before committing any change to this layout.
+            var replacements = new List<(ParserRuleContext Node, string Value)>();
+            foreach (var reference in reads[$"cb{register}"])
+            {
+                if (!TryRead(reference, rows, lanes, out var node, out var value))
                 {
-                    if (!int.TryParse(match.Groups[1].Value, out int row) || (uint)row >= (uint)rows)
-                        return match.Value;
-                    string swizzle = match.Groups[2].Success ? match.Groups[2].Value : Components;
-                    return Read(lanes, row, swizzle) ?? match.Value;
-                });
-            if (rewritten == original || Regex.IsMatch(rewritten, indexed)) continue;
-
-            hlsl = hlsl[..declaration.Index] + $"cbuffer CB{register} : register(b{register})\n{{\n" +
-                   string.Join("\n", members) + "\n};" + rewritten;
+                    replacements.Clear();
+                    break;
+                }
+                replacements.Add((node, value));
+            }
+            if (replacements.Count == 0) continue;
+            foreach (var (node, value) in replacements) Replace(node, value);
+            Replace(cb.cbufferBody().cbufferMember(0), string.Join("\n", members).TrimStart());
+            reserved.UnionWith(buffer.Members.Select(m => m.Name));
             restored = true;
         }
-        return (hlsl, restored);
+        return (edits.Apply(), restored);
+
+        // Replace only syntax tokens when a span contains comments.
+        void Replace(ParserRuleContext node, string value)
+        {
+            int start = node.Start.StartIndex;
+            for (int i = node.Start.TokenIndex; i <= node.Stop.TokenIndex; ++i)
+            {
+                var token = doc.Tokens.Get(i);
+                if (token.Type is not (LINE_COMMENT or BLOCK_COMMENT)) continue;
+                edits.Replace(start, token.StartIndex, value);
+                value = "";
+                start = token.StopIndex + 1;
+                if (token.Type == LINE_COMMENT)
+                {
+                    var ws = doc.Tokens.Get(i + 1);
+                    if (ws.Type == WS) start = ws.StopIndex + 1;
+                }
+            }
+            edits.Replace(start, node.Stop.StopIndex + 1, value);
+        }
     }
 
-    private static bool TryBuildLayout(AssetConstantBuffer buffer, int rows, string hlsl,
+    private static bool TryRead(IdentifierExprContext reference, int rows, Dictionary<int, Lane> lanes,
+        out ParserRuleContext node, out string value)
+    {
+        node = null;
+        value = null;
+        if (reference.Parent.Parent is not IndexExprContext index ||
+            !int.TryParse(index.expression().GetText(), out int row) || (uint)row >= rows) return false;
+        node = index;
+        string swizzle = Components;
+        if (index.Parent is FieldExprContext field)
+        {
+            node = field;
+            swizzle = field.IDENT().GetText();
+            if (swizzle.Length > 4 || !swizzle.All(Components.Contains)) return false;
+        }
+        if (node.Parent is PostfixExpressionContext) return false;
+        value = Read(lanes, row, swizzle);
+        return value != null;
+    }
+
+    private static bool TryBuildLayout(AssetConstantBuffer buffer, int rows, HashSet<string> reserved,
                                        out Dictionary<int, Lane> lanes, out List<string> declarations)
     {
         lanes = new();
@@ -68,8 +125,7 @@ internal static class ComputeBufferReflection
             bool array = member.ArraySize > 0;
             if (scalar == null || member.RowCount != 1 || width is < 1 or > 4 || member.ArraySize < 0 ||
                 offset < end || offset % 4 != 0 || col + width > 4 || (array && col != 0) ||
-                !Identifier.IsMatch(member.Name) || !names.Add(member.Name) ||
-                Regex.IsMatch(hlsl, $@"\b{member.Name}\b"))
+                !HlslTree.Identifier(member.Name) || !names.Add(member.Name) || reserved.Contains(member.Name))
                 return false;
 
             int count = array ? member.ArraySize : 1;

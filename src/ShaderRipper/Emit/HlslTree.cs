@@ -52,6 +52,15 @@ namespace ShaderRipper.Emit
             return parser;
         }
 
+        public static bool Identifier(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            var lexer = new HlslLexer(new AntlrInputStream(text));
+            lexer.RemoveErrorListeners();
+            var token = lexer.NextToken();
+            return token.Type == HlslLexer.IDENT && token.Text == text;
+        }
+
         public static string Include(string directive)
         {
             if (string.IsNullOrEmpty(directive) || directive[0] != '#') return null;
