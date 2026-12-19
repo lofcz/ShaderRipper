@@ -42,6 +42,16 @@ public class TransformSyntaxTests
     }
 
     [Test]
+    public void StrictAndAmbiguousMappedGlslIdentifiersStayUnchanged()
+    {
+        var strict = Glsl("precise vec4 t; t = M[0] * v.x; t = M[1] * v.y + t;");
+        Assert.That(GlslTransforms.Plan(strict, n => n, [], null, ["M"]).Replacements, Is.Empty);
+        var names = Glsl("r.xy = uv.xy * a.xy + b.zw;");
+        string Map(string name) => name is "a" or "b" ? "_Color_ST" : name;
+        Assert.That(GlslTransforms.Plan(names, Map, [], null).Replacements, Is.Empty);
+    }
+
+    [Test]
     public void ProductsPreserveCommentsAndUseProjectedLanes()
     {
         const string input = """
@@ -84,6 +94,53 @@ public class TransformSyntaxTests
     {
         string input = $"float4x4 M; void f() {{ {body} }}";
         Assert.That(MatrixChain.FoldText(input, true), Is.EqualTo(input));
+    }
+
+    [Test]
+    public void ParameterShadowingAndStrictVariablesPreventUnsafeTransforms()
+    {
+        const string product = "t = M[0] * v.x; t = M[1] * v.y + t;";
+        string shadow = "float4x4 M; void f(float4 M) {" + product + "}";
+        string strict = "float4x4 M; void f() { precise float4 t;" + product + "}";
+        string shared = "groupshared float4x4 M; void f() {" + product + "}";
+        Assert.That(MatrixChain.FoldText(shadow, false), Is.EqualTo(shadow));
+        Assert.That(MatrixChain.FoldText(strict, false), Is.EqualTo(strict));
+        Assert.That(MatrixChain.FoldText(shared, false), Is.EqualTo(shared));
+    }
+
+    [Test]
+    public void ComposedProductsPreserveMatrixOrderAndLiveTemporaries()
+    {
+        var source = new System.Text.StringBuilder("float4x4 A, B; void f() { float3 t, s;\n");
+        foreach (int i in new[] { 1, 0, 2, 3 })
+        {
+            string dst = i == 1 ? "s.xyz" : "t.xyz";
+            foreach (int j in new[] { 1, 0, 2, 3 })
+            {
+                string lane = new string("xyzw"[j], 3);
+                string acc = j == 1 ? "" : " + " + dst;
+                source.AppendLine($"{dst} = B[{i}].{lane} * A[{j}].xyz{acc};");
+            }
+            string scale = i == 3 ? "" : " * v." + new string("xyzw"[i], 3);
+            source.AppendLine($"s.xyz = {dst}{scale}{(i == 1 ? "" : " + s.xyz")};");
+        }
+        string body = source.ToString();
+        Assert.That(MatrixChain.FoldText(body + "}", false),
+            Does.Contain("s.xyz = mul(A, mul(B, float4(v.xyz, 1.0))).xyz;"));
+        Assert.That(MatrixChain.FoldText(body + "x=t.x;}", false), Does.Not.Contain("mul(A, mul(B"));
+        Assert.That(MatrixChain.FoldText(body.Replace("v.yyy", "t.yyy") + "}", false),
+            Does.Not.Contain("mul(A, mul(B"));
+    }
+
+    [Test]
+    public void FinalScratchCanBeRemovedOnlyInItsOwnScope()
+    {
+        const string product = "t = M[0] * v.x; t = M[1] * v.y + t; t = M[2] * v.z + t; o = t + M[3];";
+        const string prefix = "float4x4 M; void f(){ float4 t;";
+        Assert.That(MatrixChain.FoldText(prefix + product + "}", false),
+            Does.Contain("o = mul(M, float4(v.xyz, 1.0));"));
+        string nested = prefix + "if(c) {" + product + "} x=t.x;}";
+        Assert.That(MatrixChain.FoldText(nested, false), Is.EqualTo(nested));
     }
 
     [Test]

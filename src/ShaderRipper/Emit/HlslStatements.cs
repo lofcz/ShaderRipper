@@ -62,17 +62,30 @@ internal static class HlslStatements
             offset = prefix.Length;
         }
 
-        var arrays = new HashSet<string>();
+        var excluded = new HashSet<string>();
+        var sensitive = new HashSet<string>();
         var matrices = new HashSet<string>();
+        void Declare(string name, string type, bool array, bool strict)
+        {
+            if (name == null) return;
+            if (strict) sensitive.Add(name);
+            // Conservatively exclude ambiguous spellings, including shadowing by
+            // a non-matrix variable or parameter in a different lexical scope.
+            if (array || type is not ("float4x4" or "half4x4" or "matrix")) excluded.Add(name);
+            else matrices.Add(name);
+        }
         foreach (var d in doc.Nodes<H.VariableDeclaratorContext>())
         {
             string name = d.IDENT().GetText();
             var type = (d.Parent as H.CbufferMemberContext)?.fullySpecifiedType()
                     ?? (d.Parent.Parent as H.VariableDeclContext)?.fullySpecifiedType();
-            if (d.LBRACK().Length != 0) arrays.Add(name);
-            else if (type?.typeSpecifier().Start.Text is "float4x4" or "half4x4" or "matrix")
-                matrices.Add(name);
+            if (type != null)
+                Declare(name, type.typeSpecifier().Start.Text, d.LBRACK().Length != 0,
+                    type.typeModifier().Any(m => m.Start.Type is H.VOLATILE or H.PRECISE or H.SHARED or H.GROUPSHARED));
         }
+        foreach (var p in doc.Nodes<H.ParameterContext>())
+            Declare(p.IDENT()?.GetText(), p.typeSpecifier().Start.Text, false,
+                p.parameterModifier().Any(m => m.Start.Type == H.PRECISE));
 
         Write Lower(ParserRuleContext node)
         {
@@ -80,31 +93,33 @@ internal static class HlslStatements
                 s.simpleStatement().expression()?.assignmentExpression() is not [H.AssignExprContext a])
                 return null;
             for (int i = node.Start.TokenIndex; i <= node.Stop.TokenIndex; i++)
-                if (doc.Tokens.Get(i).Type is H.LINE_COMMENT or H.BLOCK_COMMENT) return null;
+            {
+                var token = doc.Tokens.Get(i);
+                if (token.Type is H.LINE_COMMENT or H.BLOCK_COMMENT ||
+                    token.Type == H.IDENT && sensitive.Contains(token.Text)) return null;
+            }
             return Assign(Read(a.unaryExpression()), Read(a.assignmentExpression()));
         }
 
-        List<(int Start, int End, string Text)> edits = [];
+        var edits = new HlslEdits(source);
         foreach (var scope in doc.Nodes<H.CompoundStatementContext>())
         {
             // Include ppLine entries as barriers, even though they are not statements.
             var nodes = scope.children.OfType<ParserRuleContext>().ToArray();
-            var block = new Block(nodes.Select(Lower).ToArray(), arrays, matrices);
+            var block = new Block(nodes.Select(Lower).ToArray(), excluded, matrices);
+            for (int i = 0; i < nodes.Length; i++)
+                if (nodes[i] is H.SimpleStmtContext s &&
+                    s.simpleStatement().declaration()?.variableDecl() is { } decl &&
+                    decl.fullySpecifiedType().typeModifier().Length == 0)
+                    foreach (var local in decl.variableDeclaratorList().variableDeclarator())
+                        block.LocalDeclarations[local.IDENT().GetText()] = i;
             transform(block);
             foreach (var (index, text) in block.Changes)
             {
                 var node = nodes[index];
-                edits.Add((node.Start.StartIndex - offset, node.Stop.StopIndex + 1 - offset, text));
+                edits.Replace(node.Start.StartIndex - offset, node.Stop.StopIndex + 1 - offset, text);
             }
         }
-        if (edits.Count == 0) return source;
-        var result = new System.Text.StringBuilder(source.Length);
-        int pos = 0;
-        foreach (var (start, end, text) in edits.OrderBy(e => e.Start))
-        {
-            result.Append(source, pos, start - pos).Append(text);
-            pos = end;
-        }
-        return result.Append(source, pos, source.Length - pos).ToString();
+        return edits.Apply();
     }
 }

@@ -51,6 +51,7 @@ internal static class TransformIR
         private readonly HashSet<string> _arrays = new(arrays, StringComparer.Ordinal);
         private readonly HashSet<string> _matrices = new(matrices ?? [], StringComparer.Ordinal);
         public Write[] Statements { get; } = statements;
+        public Dictionary<string, int> LocalDeclarations { get; } = new(StringComparer.Ordinal);
         public Dictionary<int, string> Changes { get; } = new();
         public bool UsedClipPos;
         public bool UsedTransformTex;

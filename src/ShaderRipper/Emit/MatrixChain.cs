@@ -32,6 +32,11 @@ internal static class MatrixChain
                 i += 2;
                 continue;
             }
+            if (TryComposition(block, i, out int end))
+            {
+                i = end;
+                continue;
+            }
 
             var first = ReadProduct(block, i);
             if (first == null) continue;
@@ -92,14 +97,68 @@ internal static class MatrixChain
             Weights[2] == new Ref(v.Name, "z") &&
             (Homogeneous || Weights[3] == new Ref(v.Name, "w")) ? v.Name : null;
 
-        public string Render()
+        public string Argument()
         {
-            string arg = Vector == null
+            return Vector == null
                 ? "float4(" + string.Join(", ", Weights.Select(w => w switch
                     { Ref v => v.Text, Number n => n.Text, _ => "0.0" })) + ")"
                 : Homogeneous ? $"float4({Vector}.xyz, 1.0)" : Vector;
-            return $"mul({Matrix}, {arg}){Suffix(Lanes)}";
         }
+
+        public string Render() => $"mul({Matrix}, {Argument()}){Suffix(Lanes)}";
+    }
+
+    // Each group evaluates one column of A * B, then scales that result by a
+    // component of v. The accumulation reconstructs A * (B * v).
+    private static bool TryComposition(Block block, int start, out int end)
+    {
+        end = start;
+        var writes = block.Statements;
+        if (writes[start]?.Value is not Product(Column, Column)) return false;
+        string outer = null, inner = null, lanes = null;
+        Ref sum = null;
+        var weights = new Expr[4];
+        for (int group = 0; group < 4; group++)
+        {
+            int at = group == 0 ? start : end + 1;
+            if (ReadProduct(block, at, matrixWeights: true) is not Chain chain ||
+                chain.Weights[0] is not Column source || !block.IsMatrix(source.Matrix) ||
+                weights[source.Index] != null) return false;
+            outer ??= chain.Matrix;
+            inner ??= source.Matrix;
+            lanes ??= chain.Lanes;
+            if (chain.Matrix != outer || source.Matrix != inner || chain.Lanes != lanes) return false;
+            for (int k = 0; k < 4; k++)
+                if (chain.Weights[k] != new Column(inner, source.Index, "xyzw"[k].ToString())) return false;
+
+            end = chain.End + 1;
+            if (end >= writes.Length || writes[end] is not Write combine) return false;
+            sum ??= combine.Target;
+            if (sum != combine.Target || group != 0 && chain.Target.Overlaps(sum)) return false;
+            var terms = Terms(combine.Value).ToList();
+            if (group != 0 && !terms.Remove(sum) || terms.Count != 1) return false;
+            Expr factor = terms[0] switch
+            {
+                Product(var a, var b) when a == chain.Target => b,
+                Product(var a, var b) when b == chain.Target => a,
+                Ref r when r == chain.Target => new Number("1.0"),
+                _ => null
+            };
+            int width = lanes.Length == 0 ? 4 : lanes.Length;
+            var weight = Weight(factor, width);
+            if (weight == null || sum.Lanes.Length != 0 && sum.Lanes.Length != width) return false;
+            weights[source.Index] = weight;
+        }
+
+        var arg = new Chain(inner, "", weights, sum, end);
+        if (arg.Vector == null || !CanElide(block, start, end)) return false;
+        for (int i = start; i < end; i++)
+        {
+            string name = writes[i].Target.Name;
+            if (name == outer || name == inner || name == arg.Vector) return false;
+        }
+        block.Replace(start, end, $"mul({outer}, {arg.Render()}){Suffix(lanes)}");
+        return true;
     }
 
     private static IEnumerable<Expr> Terms(Expr value)
@@ -126,7 +185,9 @@ internal static class MatrixChain
         return v with { Lanes = v.Lanes[..1] };
     }
 
-    private static Chain ReadProduct(Block block, int start)
+    private static bool Broadcast(Column c) => c.Lanes.Length > 0 && c.Lanes.All(l => l == c.Lanes[0]);
+
+    private static Chain ReadProduct(Block block, int start, bool matrixWeights = false)
     {
         var writes = block.Statements;
         string matrix = null, lanes = null;
@@ -142,6 +203,7 @@ internal static class MatrixChain
             {
                 var (column, factor) = term switch
                 {
+                    Product(Column a, Column b) when Broadcast(a) => (b, a),
                     Product(Column c, var x) => (c, x),
                     Product(var x, Column c) => (c, x),
                     Column c => (c, new Number("1.0")),
@@ -151,9 +213,13 @@ internal static class MatrixChain
                 matrix ??= column.Matrix;
                 lanes ??= column.Lanes;
                 int width = lanes.Length == 0 ? 4 : lanes.Length;
+                Expr w = matrixWeights
+                    ? factor is Column col && Broadcast(col) && (col.Lanes.Length == width || col.Lanes.Length == 1)
+                        ? col with { Lanes = col.Lanes[..1] } : null
+                    : Weight(factor, width);
                 if (matrix != column.Matrix || lanes != column.Lanes || weights[column.Index] != null ||
                     write.Target.Name == matrix || write.Target.Lanes.Length != 0 && write.Target.Lanes.Length != width ||
-                    Weight(factor, width) is not Expr w || w is Ref r && prior.Any(r.Overlaps))
+                    w == null || w is Ref r && prior.Any(r.Overlaps))
                     return null;
                 weights[column.Index] = w;
                 count++;
@@ -195,7 +261,8 @@ internal static class MatrixChain
                 if (v.Name == w.Target.Name)
                     live = w.Target.Lanes == "" ? "" : string.Concat(live.Except(w.Target.Lanes));
             }
-            if (live.Length != 0) return false;
+            if (live.Length != 0 && (!block.LocalDeclarations.TryGetValue(v.Name, out int decl) || decl >= start))
+                return false;
         }
         return true;
     }
