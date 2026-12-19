@@ -9,9 +9,22 @@ namespace ShaderRipper.Emit;
 
 internal static class HlslDeclarations
 {
-    internal sealed record Program(string Body, bool Vertex, bool Fragment, bool Model5);
+    internal sealed record Program(string Body, bool Vertex, bool Fragment, bool Model5,
+        string[][] Sections = null, List<(string type, string name, string sem)> Inputs = null);
 
-    internal static Program Analyze(string source)
+    internal static List<(string type, string name, string sem)> StageInputs(HlslTree.Document doc)
+    {
+        var result = new List<(string, string, string)>();
+        var input = HlslSyntax.Structure(doc, "stage_in");
+        if (input == null) return result;
+        foreach (var member in input.structBody().structMember())
+            if (member.semantic() is { } semantic && member.variableDeclarator().LBRACK().Length == 0)
+                result.Add((member.fullySpecifiedType().typeSpecifier().GetText(),
+                    member.variableDeclarator().IDENT().GetText(), semantic.GetText()));
+        return result;
+    }
+
+    internal static Program Analyze(string source, bool variant = false)
     {
         var doc = HlslTree.Parse(source);
         if (doc.Errors != 0) return new(source, false, false, false);
@@ -23,7 +36,10 @@ internal static class HlslDeclarations
             "RWTexture1D" or "RWTexture1DArray" or "RWTexture2D" or "RWTexture2DArray" or "RWTexture3D") ||
             doc.Nodes<CallExprContext>().Any(c => c.postfixExpression() is FieldExprContext field &&
                 field.IDENT().GetText() == "Load");
-        return new(WithoutRegisters(doc), functions.Contains("vert"), functions.Contains("frag"), model5);
+        bool vertex = functions.Contains("vert"), fragment = functions.Contains("frag");
+        var parts = variant ? VariantShrink.Split(doc) : null;
+        string body = parts == null ? WithoutRegisters(doc) : string.Concat(parts.SelectMany(section => section));
+        return new(body, vertex, fragment, model5, parts, variant && !vertex && fragment ? StageInputs(doc) : null);
     }
 
     private static bool Slot(string slot, string classes) =>
@@ -32,8 +48,13 @@ internal static class HlslDeclarations
     internal static string WithoutRegisters(HlslTree.Document doc)
     {
         if (doc.Errors != 0) return doc.Source;
+        return WithoutRegisters(doc, doc.Root, 0, doc.Source.Length);
+    }
+
+    internal static string WithoutRegisters(HlslTree.Document doc, ParserRuleContext node, int startOffset, int endOffset)
+    {
         var edits = new HlslEdits(doc.Source);
-        foreach (var spec in doc.Nodes<RegisterSpecContext>())
+        foreach (var spec in HlslTree.Descendants<RegisterSpecContext>(node))
         {
             var slots = spec.registerSlot();
             if (slots.Length > 2 || !Slot(slots[0].GetText(), "btsuc")) continue;
@@ -59,22 +80,30 @@ internal static class HlslDeclarations
             }
             edits.Replace(start, spec.Stop.StopIndex + 1, "");
         }
-        return edits.Apply();
+        return edits.Apply(startOffset, endOffset);
     }
 
-    internal sealed record Resource(string Type, string Name, string Register, int Offset)
+    internal sealed record Resource(string Type, string Name, string Register, int Offset,
+        HlslTree.Document Document, VariableDeclContext Declaration)
     {
         public string Rename(string text, string alias) => text[..Offset] + alias + text[(Offset + Name.Length)..];
+
+        public string Unbound()
+        {
+            string original = Declaration.variableDeclaratorList().variableDeclarator(0).IDENT().GetText();
+            string text = WithoutRegisters(Document, Declaration, Declaration.Start.StartIndex, Declaration.Stop.StopIndex + 1);
+            return text[..Offset] + Name + text[(Offset + original.Length)..];
+        }
     }
 
-    internal static Resource Binding(VariableDeclContext decl)
+    internal static Resource Binding(HlslTree.Document doc, VariableDeclContext decl)
     {
         if (decl == null || decl.fullySpecifiedType().typeModifier().Length != 0 ||
             decl.variableDeclaratorList().variableDeclarator() is not [var variable] ||
             variable.LBRACK().Length != 0 || variable.initializer() != null ||
             variable.registerSpec()?.registerSlot() is not [var slot] || !Slot(slot.GetText(), "tsu")) return null;
         return new(decl.fullySpecifiedType().GetText(), variable.IDENT().GetText(), slot.GetText(),
-            variable.Start.StartIndex - decl.Start.StartIndex);
+            variable.Start.StartIndex - decl.Start.StartIndex, doc, decl);
     }
 
     internal static bool Lighting(VariableDeclContext decl, out string name)
@@ -89,7 +118,7 @@ internal static class HlslDeclarations
             name == "unity_WorldToShadow" && type == "float4x4" && ArraySize(variable) == 4;
     }
 
-    private static int ArraySize(VariableDeclaratorContext variable) =>
+    internal static int ArraySize(VariableDeclaratorContext variable) =>
         variable.LBRACK().Length == 1 && variable.expression() is [var length] &&
         int.TryParse(length.GetText(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : 0;
 
@@ -114,15 +143,16 @@ internal static class HlslDeclarations
                 (variable.LBRACK().Length != 0 && size <= 0)) return null;
 
             // packoffset(cN) and packoffset(cN.x) both start at lane zero.
-            string slot = address.Start.Text;
-            if (!Slot(slot, "c") || !int.TryParse(slot.AsSpan(1), out int row)) return null;
+            var value = HlslSyntax.Postfix(address);
             int col = 0;
-            if (address.Start != address.Stop)
+            if (value is FieldExprContext field)
             {
-                if (address.GetText() != slot + "." + address.Stop.Text || address.Stop.Text.Length != 1) return null;
-                col = "xyzw".IndexOf(address.Stop.Text[0]);
-                if (col < 0) return null;
+                string lane = field.IDENT().GetText();
+                if (lane.Length != 1 || (col = "xyzw".IndexOf(lane[0])) < 0) return null;
+                value = field.postfixExpression();
             }
+            if (value is not PrimaryExprContext primary || primary.primaryExpression() is not IdentifierExprContext id ||
+                !Slot(id.GetText(), "c") || !int.TryParse(id.GetText().AsSpan(1), out int row)) return null;
             bool matrix = type == "float4x4";
             rows[(row, col)] = new CbLayout.Member
             {

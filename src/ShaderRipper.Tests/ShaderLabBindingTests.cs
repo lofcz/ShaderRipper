@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using ShaderRipper.Emit;
 
@@ -13,6 +14,31 @@ public class ShaderLabBindingTests
         cbuffer Shared : register(b3) { float4 cb3[8]; };
         float4 vert() : SV_Position { return cb3[0]; }
         """;
+
+    [TestCase("c0.x + c1.x")]
+    [TestCase("c0.xy")]
+    [TestCase("c2147483648.z")]
+    public void UnsupportedPackOffsetsCannotDropTheOtherMembers(string offset)
+    {
+        string source = $"cbuffer Data : register(b1) {{ float a : packoffset(c0.x); float b : packoffset({offset}); }};";
+        Assert.That(Merge(Vertex, source + "\nfloat4 frag(){ return a + b; }"), Does.Contain(source));
+    }
+
+    [Test]
+    public void PreparedVariantsShareOneParseForBindingsInputsAndSections()
+    {
+        const string source = """
+            struct stage_in { float2 coord : TEXCOORD0; }; Texture2D tex : register(t0);
+            float4 frag(stage_in i) : SV_Target { return 0; }
+            """;
+        var program = HlslDeclarations.Analyze(source, variant: true);
+        Assert.That(program.Inputs.Single(), Is.EqualTo(("float2", "coord", "TEXCOORD0")));
+        Assert.That(program.Body, Is.EqualTo(ShaderLab.WithoutRegisterBindings(source)));
+        Assert.That(program.Sections[2].Single(), Does.StartWith("float4 frag("));
+        var malformed = HlslDeclarations.Analyze(source + "?", variant: true);
+        Assert.That(malformed.Body, Is.EqualTo(source + "?"));
+        Assert.That(malformed.Sections, Is.Null);
+    }
 
     [Test]
     public void PreserveMixedAndConditionalLayoutsAsAUnit()

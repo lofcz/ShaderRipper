@@ -534,14 +534,14 @@ namespace ShaderRipper.Emit
             // is read off them rather than assumed: a pass can ship only a fragment
             // program (Unity supplies the full-screen vertex) or only a vertex one.
             var programs = p.Chains.SelectMany(c => c.Bodies).Select(body => body ?? "")
-                .Distinct(StringComparer.Ordinal).ToDictionary(body => body, HlslDeclarations.Analyze, StringComparer.Ordinal);
+                .Distinct(StringComparer.Ordinal).ToDictionary(body => body, body => HlslDeclarations.Analyze(body, variant: true), StringComparer.Ordinal);
             bool hasVert = programs.Values.Any(program => program.Vertex);
             bool hasFrag = programs.Values.Any(program => program.Fragment);
 
             // A fragment-only program needs the full-screen vertex Unity binds for
             // it; without an entry point for `#pragma vertex` the pass does not
             // compile at all.
-            string synth = hasVert || !hasFrag ? null : FullscreenVertexFor(p.Chains[0].Bodies[0]);
+            string synth = hasVert || !hasFrag ? null : FullscreenVertexFor(programs.Values.First(program => program.Fragment).Inputs);
 
             AppendSource(sb, p);
             sb.Append("            HLSLPROGRAM\n");
@@ -552,23 +552,17 @@ namespace ShaderRipper.Emit
             foreach (var pragma in p.Pragmas) sb.Append("            ").Append(pragma).Append('\n');
             foreach (var note in p.Notes) sb.Append("            // ").Append(note).Append('\n');
 
-            foreach (var original in p.Chains)
+            foreach (var chain in p.Chains)
             {
-                if (original.Bodies.Count == 0) continue;
-                var chain = new VariantChain
-                {
-                    Guards = original.Guards,
-                    Bodies = original.Bodies.Select(body => programs[body ?? ""].Body).ToList()
-                };
-
-                if (VariantShrink.Compact(chain, synth) is { } compact)
+                if (chain.Bodies.Count == 0) continue;
+                if (VariantShrink.Compact(chain, synth, programs) is { } compact)
                 {
                     foreach (string line in compact.Replace("\r\n", "\n").Split('\n')) AppendBodyLine(sb, line);
                     continue;
                 }
 
                 var bodyLines = chain.Bodies
-                    .Select(b => (b ?? "").Replace("\r\n", "\n").Split('\n'))
+                    .Select(b => programs[b ?? ""].Body.Replace("\r\n", "\n").Split('\n'))
                     .ToList();
 
                 // One body with no guard is unconditional.
@@ -751,22 +745,15 @@ namespace ShaderRipper.Emit
         /// </summary>
         private static string FullscreenVertex(PassText p)
         {
-            return FullscreenVertexFor(p.Fragment?.Hlsl ?? "");
+            return FullscreenVertexFor(HlslDeclarations.StageInputs(HlslTree.Parse(p.Fragment?.Hlsl)));
         }
 
         /// <summary>
         /// The same synthetic vertex program, built from a program text rather than
         /// a <see cref="Stage"/> -- the variant path only has the bodies.
         /// </summary>
-        private static string FullscreenVertexFor(string fragment)
+        private static string FullscreenVertexFor(List<(string type, string name, string sem)> fields)
         {
-            // The struct is read back out of the fragment program's own
-            // `stage_in`, which is where the field names, types and semantics already
-            // are -- no second source of truth.
-            var fields = new List<(string type, string name, string sem)>();
-            foreach (var member in Plugins.Hlsl.StructTools.Members(Plugins.Hlsl.StructTools.ReadStruct(fragment, "stage_in")))
-                fields.Add((member.Type, member.Name, member.Semantic));
-
             var sb = new StringBuilder();
             sb.Append("struct fs_out\n{\n");
             if (fields.Count == 0)
@@ -1053,7 +1040,7 @@ namespace ShaderRipper.Emit
                             if (trimmed.Length == 0) continue;
 
                             var variable = it.Node.declaration()?.variableDecl();
-                            var binding = HlslDeclarations.Binding(variable);
+                            var binding = HlslDeclarations.Binding(doc, variable);
                             if (binding != null)
                             {
                                 string name = binding.Name;
@@ -1382,7 +1369,7 @@ namespace ShaderRipper.Emit
                         ? UnityVariableGuard(name) : null;
                     if (condition != null) outp.Add("#if " + condition);
                     string declaration = resource != null && overlapRegisters.Contains(resource.Register)
-                        ? WithoutRegisterBindings(global) : global;
+                        ? resource.Unbound() : global;
                     outp.AddRange(Reindent([declaration], 0));
                     if (condition != null)
                     {

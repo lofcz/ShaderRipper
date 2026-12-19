@@ -14,7 +14,8 @@ internal static class VariantShrink
     private const string BodySelector = "_SHADERRIPPER_VARIANT_BODY";
     private const string ItemSelector = "_SHADERRIPPER_VARIANT_INDEX";
 
-    internal static string Compact(ShaderLab.VariantChain chain, string synth)
+    internal static string Compact(ShaderLab.VariantChain chain, string synth,
+        IReadOnlyDictionary<string, HlslDeclarations.Program> programs = null)
     {
         if (chain.Bodies.Count < 4) return null;
         var unique = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -24,13 +25,13 @@ internal static class VariantShrink
         foreach (string source in chain.Bodies)
         {
             if (string.IsNullOrEmpty(source)) return null;
-            if (!unique.TryGetValue(source, out int index))
+            var program = programs == null ? HlslDeclarations.Analyze(source, variant: true) : programs[source];
+            if (program.Sections == null) return null;
+            if (!unique.TryGetValue(program.Body, out int index))
             {
-                var parts = Split(source);
-                if (parts == null) return null;
-                unique[source] = index = bodies.Count;
-                bodies.Add(source);
-                parsed.Add(parts);
+                unique[program.Body] = index = bodies.Count;
+                bodies.Add(program.Body);
+                parsed.Add(program.Sections);
             }
             indices.Add(index);
         }
@@ -77,9 +78,9 @@ internal static class VariantShrink
 
     // Vertex and fragment entry points provide stable boundaries when declarations
     // differ in count. Each section is still an ordered list of complete source spans.
-    private static string[][] Split(string body)
+    internal static string[][] Split(HlslTree.Document doc)
     {
-        var doc = HlslTree.Parse(body);
+        string body = doc.Source;
         if (doc.Errors != 0 || doc.Nodes<HlslParser.PpLineContext>().Any(pp => HlslTree.Include(pp.GetText()) == null) ||
             doc.Tokens.GetTokens().Any(t => t.Type == HlslLexer.IDENT && t.Text is BodySelector or ItemSelector)) return null;
         var items = doc.Root.externalItem();
@@ -96,7 +97,7 @@ internal static class VariantShrink
             int start = i == 0 ? 0 : items[i].Start.StartIndex;
             int end = i + 1 == items.Length ? body.Length : items[i + 1].Start.StartIndex;
             // Each gap belongs to the preceding item, including trailing comments.
-            parts[section].Add(body[start..end]);
+            parts[section].Add(HlslDeclarations.WithoutRegisters(doc, items[i], start, end));
         }
         return parts.Select(p => p.ToArray()).ToArray();
     }

@@ -43,6 +43,37 @@ internal static class HlslSyntax
         return matches.Length == 1 ? matches[0] : null;
     }
 
+    // Strip only precedence layers with a single child. An operator, cast or
+    // comma expression may change the meaning of an otherwise familiar name.
+    internal static PostfixExpressionContext Postfix(ParserRuleContext expression)
+    {
+        while (expression != null)
+        {
+            if (expression is PostfixExpressionContext value) return value;
+            if (expression.ChildCount != 1) return null;
+            expression = expression.GetChild(0) as ParserRuleContext;
+        }
+        return null;
+    }
+
+    internal static IEnumerable<IdentifierExprContext> FreeReferences(HlslTree.Document doc)
+    {
+        foreach (var item in doc.Root.externalItem())
+        {
+            if (item.functionDefinition() is { } function)
+            {
+                foreach (var (reference, binding) in References(function))
+                    if (binding == null) yield return reference;
+            }
+            else if (item.declaration()?.variableDecl() is { } declaration)
+            {
+                foreach (var variable in declaration.variableDeclaratorList().variableDeclarator())
+                    if (variable.initializer() is { } value)
+                        foreach (var reference in HlslTree.Descendants<IdentifierExprContext>(value)) yield return reference;
+            }
+        }
+    }
+
     // A reference is the expression's base identifier, never the spelling after a dot.
     // Each declaration shadows earlier declarations only up to the end of its lexical scope.
     internal static IEnumerable<(IdentifierExprContext Reference, ParserRuleContext Binding)> References(
