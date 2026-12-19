@@ -106,6 +106,55 @@ public class GlslProgramTests
     }
 
     [Test]
+    public void ShapeBelongsToDeclarationsAndConsumesContiguousSlots()
+    {
+        string text = Program("""
+            #ifdef VERTEX
+            in vec2 coordinates[2];
+            out vec2 texels[2];
+            out vec4 tint;
+            void main() { texels = coordinates; gl_Position = vec4(coordinates[0], coordinates[1]); }
+            #endif
+            #ifdef FRAGMENT
+            in vec2[2] texels;
+            in vec4 tint;
+            layout(location = 1) out vec4 colors[2], extra;
+            void main() { colors[0] = vec4(texels[0], texels[1]); colors[1] = tint; extra = tint; }
+            #endif
+            """);
+        Assert.That(text, Does.Contain("float2 coordinates[2] : TEXCOORD0;")
+            .And.Contain("coordinates = v.coordinates;").And.Not.Contain("v.coordinates[2]")
+            .And.Contain("float2 texels[2] : TEXCOORD0;").And.Contain("float4 tint : TEXCOORD2;")
+            .And.Contain("o.texels = texels;").And.Contain("float2 texels[2] = stage_in.texels;")
+            .And.Contain("float4 colors[2] : SV_Target1;").And.Contain("float4 extra : SV_Target3;")
+            .And.Contain("_fo.colors = colors;"));
+    }
+
+    [Test]
+    public void VaryingsLinkByLocationBeforeBackendSpellingAndKeepInterpolation()
+    {
+        string text = Program("""
+            #ifdef VERTEX
+            layout(location=3) flat out uint code;
+            layout(location=1) noperspective out vec2 uv;
+            layout(location=2) out vec4 omitted;
+            void main() { code=4u; uv=vec2(0); gl_Position=vec4(0); }
+            #endif
+            #ifdef FRAGMENT
+            layout(location=1) noperspective centroid in vec2 lookup;
+            layout(location=3) flat in uint id;
+            out vec4 result;
+            void main() { result=vec4(lookup, 0, float(id)); }
+            #endif
+            """);
+        Assert.That(text, Does.Contain("nointerpolation uint code : TEXCOORD0;")
+            .And.Contain("nointerpolation uint id : TEXCOORD0;")
+            .And.Contain("noperspective centroid float2 lookup : TEXCOORD1;")
+            .And.Contain("float2 lookup = stage_in.lookup;").And.Contain("uint id = stage_in.id;"));
+        Assert.That(text.Split("float4 omitted : TEXCOORD2;"), Has.Length.EqualTo(3));
+    }
+
+    [Test]
     public void EqualHelpersAreSharedAndDifferentDefinitionsRetainStageOwnership()
     {
         string text = Program("""

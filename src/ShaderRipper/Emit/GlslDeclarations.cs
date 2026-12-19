@@ -17,7 +17,8 @@ internal sealed partial class GlslTranslator
 
     private sealed record Variable(string Type, string Name, Dimension[] Shape, G.InitializerContext Value = null)
     {
-        public string Declarator => Name + string.Concat(Shape.Select(bound => $"[{bound.Value}]"));
+        public string Dimensions => string.Concat(Shape.Select(bound => $"[{bound.Value}]"));
+        public string Declarator => Name + Dimensions;
         public string Declaration => Type + " " + Declarator;
         public bool Compatible(Variable other) => Type == other.Type &&
             Shape.Select(d => d.Value).SequenceEqual(other.Shape.Select(d => d.Value));
@@ -31,7 +32,6 @@ internal sealed partial class GlslTranslator
     private readonly List<Aggregate> _structures = [];
     private readonly List<Aggregate> _constants = [];
     private readonly List<Storage> _storage = [];
-    private readonly Dictionary<string, int> _targets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _storageAccess = new(StringComparer.Ordinal);
 
     private static IEnumerable<Dimension> Dimensions(ParserRuleContext declarator)
@@ -142,19 +142,19 @@ internal sealed partial class GlslTranslator
                         _samplerKind[name] = field.Type;
                     break;
                 case G.IN when _vertex:
-                    _ins.Add((field.Type, field.Declarator));
+                    _ins.Add(field);
                     break;
                 case G.OUT when !_vertex:
                     int slot = name.StartsWith('o') && int.TryParse(name.AsSpan(1), out var target)
                         ? target : _outs.Count;
-                    _targets[name] = location ?? slot;
-                    if (location != null) location++;
-                    _outs.Add((field.Type, field.Declarator));
+                    _outs.Add(new Target(field, location ?? slot));
+                    location += SlotCount(field);
                     break;
                 case G.IN:
                 case G.OUT:
-                    var destination = _vertex ? _varyingOut : _varyingIn;
-                    destination.Add((field.Type, field.Declarator, VaryingSemantic(name, destination)));
+                    _varyings.Add(new Varying(field, d.IDENT().GetText(), location,
+                        Interpolation(type), VaryingSemantic(field)));
+                    location += SlotCount(field);
                     break;
                 case G.CONST:
                     _globalConstants.Add(field);

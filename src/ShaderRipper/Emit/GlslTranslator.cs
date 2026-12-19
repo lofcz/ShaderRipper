@@ -189,21 +189,6 @@ namespace ShaderRipper.Emit
             "UnityShadows", "UnityStereoGlobals", "UnityStereoEyeIndex",
         };
 
-        private readonly List<(string type, string name)> _ins = new();
-        private readonly List<(string type, string name)> _outs = new();
-        /// <summary>
-        /// Interpolators this stage writes (vertex) or reads (fragment).
-        ///
-        /// The vertex payload declares them <c>out</c> and the fragment payload
-        /// declares the same names <c>in</c>; after the <c>vs_foo</c> -&gt; <c>foo</c>
-        /// mapping both sides spell them identically.  Treating them as plain
-        /// locals -- which is what the prefix-mapping alone used to do -- leaves the
-        /// fragment reading a zero-initialised variable while the vertex's value is
-        /// thrown away at `return`.  On a sprite shader that is an alpha of 0, i.e.
-        /// completely invisible.
-        /// </summary>
-        private readonly List<(string type, string name, string semantic)> _varyingOut = new();
-        private readonly List<(string type, string name, string semantic)> _varyingIn = new();
         private readonly ShadowDepth _depth = new();
 
         /// <summary>
@@ -225,38 +210,6 @@ namespace ShaderRipper.Emit
         /// has to come in for it just as it does for <c>TRANSFORM_TEX</c>.
         /// </summary>
         internal bool _usedClipPos;
-
-        /// <summary>
-        /// The varying's interpolator semantic.
-        ///
-        /// The name usually carries the answer: HLSLcc names a varying after the D3D
-        /// semantic it was fed, and the translator keeps that stem -- `vs_COLOR0`
-        /// becomes `color0`, `vs_TEXCOORD1` becomes `texcoord1`.  Reading the stem
-        /// back puts the colour on `COLOR0`, where Unity's sprite mesh stream feeds
-        /// it; allocating `TEXCOORD0` for it instead bound the colour to the UV
-        /// stream, and a fragment that multiplied by its `color0` then read zeroes
-        /// where the mesh had no second UV -- fully transparent geometry.
-        ///
-        /// A name that says nothing (HLSLcc's `vs_1` style) falls back to positional
-        /// allocation: the next TEXCOORD index this stage has not used yet, which is
-        /// also what keeps two stages' lists aligned when both are positional.
-        /// </summary>
-        private static string VaryingSemantic(string name, List<(string type, string name, string semantic)> used)
-        {
-            var (stem, idx) = SemanticParts(name, varying: true);
-            switch (stem)
-            {
-                case "COLOR": return "COLOR" + (idx.Length > 0 ? idx : "0");
-                case "NORMAL": return "NORMAL";
-                case "TANGENT": return "TANGENT";
-            }
-            // Positional fallback: the lowest TEXCOORD index no previous varying
-            // took, whether by name or by allocation.
-            int n = 0;
-            bool taken(int i) => used.Any(v => v.semantic == "TEXCOORD" + i);
-            while (taken(n)) n++;
-            return "TEXCOORD" + n;
-        }
 
         /// <summary>
         /// Every identifier the payload mentions, so engine-provided names can be
@@ -479,46 +432,11 @@ namespace ShaderRipper.Emit
             }
         }
 
-        private bool HasVaryings => _vertex ? _varyingOut.Count != 0 : _varyingIn.Count != 0;
-        private bool MultipleTargets => !_vertex && _outs.Select(o => o.name).Distinct().Count() > 1;
-        private string VaryingType => _vertex ? "vs_out" : "vs_in";
-
-        private void EmitInterfaces()
-        {
-            if (_vertex && _ins.Count != 0)
-            {
-                _prelude.Append("struct appdata\n{\n");
-                for (int i = 0; i < _ins.Count; i++)
-                {
-                    var (type, name) = _ins[i];
-                    _prelude.Append($"    {type} {name} : {InputSemantic(name, i)};\n");
-                }
-                _prelude.Append("};\n\n");
-            }
-            if (HasVaryings)
-            {
-                // A fragment may omit unused inputs. Keep the vertex order so
-                // packed D3D registers still line up after those omissions.
-                var signature = _vertex || _varyingIn.All(input =>
-                    _varyingOut.Any(output => input.name == output.name && input.type == output.type))
-                    ? _varyingOut : _varyingIn;
-                _prelude.Append("struct ").Append(VaryingType).Append("\n{\n    float4 pos : SV_POSITION;\n");
-                foreach (var field in signature)
-                    _prelude.Append($"    {field.type} {field.name} : {field.semantic};\n");
-                _prelude.Append("};\n\n");
-            }
-            if (!MultipleTargets) return;
-            _prelude.Append("struct _frag_out\n{\n");
-            foreach (var (type, name) in _outs.Distinct())
-                _prelude.Append($"    {type} {name} : SV_Target{_targets[name]};\n");
-            _prelude.Append("};\n\n");
-        }
-
         private string EmitEntry()
         {
             bool varying = HasVaryings, mrt = MultipleTargets;
             string typeName = _vertex && varying ? VaryingType : mrt ? "_frag_out" :
-                !_vertex && _outs.Count != 0 ? _outs[0].type : "float4";
+                !_vertex && _outs.Count != 0 ? _outs[0].Field.Type : "float4";
             var parameters = new List<string>();
             if (_vertex)
             {
@@ -539,19 +457,19 @@ namespace ShaderRipper.Emit
             if (!_vertex && !mrt)
             {
                 body.Append(" : SV_Target");
-                if (_outs.Count > 0 && _targets[_outs[0].name] != 0) body.Append(_targets[_outs[0].name]);
+                if (_outs.Count > 0 && _outs[0].Slot != 0) body.Append(_outs[0].Slot);
             }
             body.Append("\n{\n");
             if (_usesInstance) body.Append("    uint gl_InstanceID = sv_instance;\n");
             if (_usesSampleId) body.Append("    int gl_SampleID = int(sv_sample_index);\n");
             if (_usesVertex) body.Append("    uint gl_VertexID = sv_vertex;\n");
             if (_usesSvPosition && varying) body.Append("    float4 sv_position = stage_in.pos;\n");
-            foreach (var (type, name) in _ins) body.Append($"    {type} {name};\n");
-            foreach (var (_, name) in _ins) body.Append($"    {name} = v.{name};\n");
+            foreach (var field in _ins) body.Append($"    {field.Declaration};\n");
+            foreach (var field in _ins) body.Append($"    {field.Name} = v.{field.Name};\n");
 
             foreach (var local in _locals)
             {
-                if (_outs.Any(output => output.name == local.Name)) continue;
+                if (_outs.Any(output => output.Field.Name == local.Name)) continue;
                 body.Append("    ").Append(local.Declaration);
                 if (local.Value != null) body.Append(" = ").Append(Render(local.Value));
                 else if (local.Shape.Length == 0)
@@ -562,15 +480,14 @@ namespace ShaderRipper.Emit
                 }
                 body.Append(";\n");
             }
-            if (varying)
+            foreach (var (field, _, _, _, _) in _varyings)
             {
-                if (_vertex)
-                    foreach (var (type, name, _) in _varyingOut) body.Append($"    {type} {name} = 0.0;\n");
-                else
-                    foreach (var (type, name, _) in _varyingIn) body.Append($"    {type} {name} = stage_in.{name};\n");
+                string value = _vertex ? InitialValue(field) : "stage_in." + field.Name;
+                body.Append($"    {field.Declaration} = {value};\n");
             }
-            foreach (var (type, name) in _outs.Distinct())
-                if (!_usesSvPosition || name != "sv_position") body.Append($"    {type} {name} = 0.0;\n");
+            foreach (var (field, _) in _outs)
+                if (!_usesSvPosition || field.Name != "sv_position")
+                    body.Append($"    {field.Declaration} = {InitialValue(field)};\n");
             if (_vertex || _outs.Count == 0) body.Append("    float4 o0 = 0.0;\n");
 
             _stageReturn = StageReturn(varying, mrt);
@@ -579,7 +496,7 @@ namespace ShaderRipper.Emit
             {
                 var blocks = GlslFlow.Blocks(_main.compoundStatement()).ToArray();
                 _depth.Analyze(blocks, _vertex, Identifier,
-                    (_vertex ? _varyingOut : _varyingIn).Select(v => v.name).ToHashSet(StringComparer.Ordinal),
+                    _varyings.Select(v => v.Field.Name).ToHashSet(StringComparer.Ordinal),
                     _samplerKind.TryGetValue("hlslcc_zcmp_ShadowMapTexture", out var shadow) && shadow == "samplerCubeShadow");
                 if (_depth.Changed) _usedClipPos = true;
                 if (_depth.CubeSamples) _synthHelpers.Add("cubeDepth");
@@ -629,13 +546,13 @@ namespace ShaderRipper.Emit
         {
             if (_vertex && varying)
                 return "{\n    vs_out o;\n    o.pos = o0;\n" +
-                       string.Concat(_varyingOut.Select(v => $"    o.{v.name} = {v.name};\n")) +
+                       string.Concat(_varyings.Select(v => $"    o.{v.Field.Name} = {v.Field.Name};\n")) +
                        "    return o;\n}";
             if (mrt)
                 return "{\n    _frag_out _fo;\n" +
-                       string.Concat(_outs.Distinct().Select(o => $"    _fo.{o.name} = {o.name};\n")) +
+                       string.Concat(_outs.Select(o => $"    _fo.{o.Field.Name} = {o.Field.Name};\n")) +
                        "    return _fo;\n}";
-            return $"return {(_vertex || _outs.Count == 0 ? "o0" : _outs[0].name)};";
+            return $"return {(_vertex || _outs.Count == 0 ? "o0" : _outs[0].Field.Name)};";
         }
 
         /// <summary>

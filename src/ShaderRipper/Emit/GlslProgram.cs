@@ -157,15 +157,14 @@ internal sealed partial class GlslTranslator
         {
             var bodies = new StringBuilder();
             var helpers = new Dictionary<string, G.FunctionDefinitionContext[]>(StringComparer.Ordinal);
-            GlslTranslator vertex = null;
+            var vertex = stages.FirstOrDefault(stage => stage._vertex);
+            if (vertex != null)
+                foreach (var fragment in stages.Where(stage => !stage._vertex))
+                    fragment.LinkInterfaces(vertex);
             foreach (var stage in stages)
             {
-                if (stage._vertex) vertex = stage;
-                else if (vertex != null)
-                {
-                    stage._varyingOut.AddRange(vertex._varyingOut);
+                if (!stage._vertex && vertex != null)
                     stage._depth.Varyings.UnionWith(vertex._depth.Varyings);
-                }
                 foreach (var group in stage._helpers.GroupBy(fn => fn.IDENT().GetText(), StringComparer.Ordinal))
                 {
                     var functions = group.ToArray();
