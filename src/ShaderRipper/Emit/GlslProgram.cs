@@ -153,18 +153,21 @@ internal sealed partial class GlslTranslator
             }
         }
 
-        public string Write(IReadOnlyList<GlslTranslator> stages)
+        public string Write(IReadOnlyList<GlslTranslator> stages, IReadOnlySet<string> captures)
         {
             var bodies = new StringBuilder();
             var helpers = new Dictionary<string, G.FunctionDefinitionContext[]>(StringComparer.Ordinal);
             var vertex = stages.FirstOrDefault(stage => stage._vertex);
             if (vertex != null)
                 foreach (var fragment in stages.Where(stage => !stage._vertex))
+                {
                     fragment.LinkInterfaces(vertex);
+                    if (captures is { Count: > 0 }) fragment.LinkCaptures(vertex, captures);
+                }
             foreach (var stage in stages)
             {
                 if (!stage._vertex && vertex != null)
-                    stage._depth.Varyings.UnionWith(vertex._depth.Varyings);
+                    stage._coordinates.Varyings.UnionWith(vertex._coordinates.Varyings);
                 foreach (var group in stage._helpers.GroupBy(fn => fn.IDENT().GetText(), StringComparer.Ordinal))
                 {
                     var functions = group.ToArray();

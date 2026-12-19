@@ -1866,12 +1866,41 @@ namespace ShaderRipper.Game
             return best;
         }
 
+        // A shared blob is one program for every owner. Only a capture that
+        // precedes every owner on this backend may change its translation.
+        internal static Dictionary<int, HashSet<string>> GrabPassInputs(Shader shader, int platform)
+        {
+            var slots = new Dictionary<int, HashSet<string>>();
+            var subShaders = shader.ParsedForm?.SubShaders;
+            if (subShaders == null || !subShaders.Any(s => s.Passes.Any(p => p.Kind == ShaderPassKind.GrabPass)))
+                return slots;
+            foreach (var subShader in subShaders)
+            {
+                var visible = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var pass in subShader.Passes)
+                {
+                    if (pass.Kind == ShaderPassKind.GrabPass)
+                    {
+                        visible.Add(string.IsNullOrEmpty(pass.GrabTextureName) ? "_GrabTexture" : pass.GrabTextureName);
+                        continue;
+                    }
+                    foreach (var program in pass.SubPrograms)
+                    {
+                        if (!MatchesPlatform(program.GpuProgramType, platform)) continue;
+                        if (slots.TryGetValue(program.BlobIndex, out var common)) common.IntersectWith(visible);
+                        else slots[program.BlobIndex] = new HashSet<string>(visible, StringComparer.Ordinal);
+                    }
+                }
+            }
+            return slots;
+        }
+
         // Keep only the projected metadata and the output, not the parse trees
         // for every variant. This cache belongs to one shader and its properties.
         private sealed class GlslCatalog
         {
             public readonly GlslSource.Interface Names = new();
-            public readonly Dictionary<string, GlslTranslator.Result> Results = new(StringComparer.Ordinal);
+            public readonly Dictionary<(int Platform, int Blob), GlslTranslator.Result> Results = new();
         }
 
         private static GlslCatalog CollectGlsl(Shader sh, int? requested)
@@ -1890,14 +1919,15 @@ namespace ShaderRipper.Game
                 }
                 catch { continue; }
                 if (decoded == null || decoded.Length == 0) continue;
+                var captures = GrabPassInputs(sh, info.Id);
                 foreach (var entry in ProgramSource.Extract(decoded))
                 {
-                    if (entry.Format != BlobFormat.Glsl || string.IsNullOrEmpty(entry.Text) ||
-                        catalog.Results.ContainsKey(entry.Text)) continue;
+                    if (entry.Format != BlobFormat.Glsl || string.IsNullOrEmpty(entry.Text)) continue;
                     var source = new GlslSource(entry.Text);
                     catalog.Names.Include(source);
                     if (requested == null || requested == info.Id)
-                        catalog.Results.Add(entry.Text, GlslTranslator.Translate(source, properties));
+                        catalog.Results.Add((info.Id, entry.BlobIndex),
+                            GlslTranslator.Translate(source, properties, captures.GetValueOrDefault(entry.BlobIndex)));
                 }
             }
             if (Environment.GetEnvironmentVariable("SHADERRIP_ATTRDBG") == "1")
@@ -2127,8 +2157,10 @@ namespace ShaderRipper.Game
                 if (pr.Format != BlobFormat.Glsl || string.IsNullOrEmpty(pr.Text)) { s.Skipped++; continue; }
                 int bi = pr.BlobIndex;
 
-                var r = cache != null && cache.Results.TryGetValue(pr.Text, out var saved)
-                    ? saved : GlslTranslator.Translate(pr.Text, sh.ParsedForm?.Props.Select(p => p.Name).ToList());
+                var r = cache != null && cache.Results.TryGetValue((info.Id, bi), out var saved)
+                    ? saved : GlslTranslator.Translate(new GlslSource(pr.Text),
+                        sh.ParsedForm?.Props.Select(p => p.Name).ToList(),
+                        GrabPassInputs(sh, info.Id).GetValueOrDefault(bi));
                 s.Programs++;
                 if (string.IsNullOrWhiteSpace(r.Hlsl)) { s.Skipped++; continue; }
                 s.Translated++;

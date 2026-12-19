@@ -189,7 +189,10 @@ namespace ShaderRipper.Emit
             "UnityShadows", "UnityStereoGlobals", "UnityStereoEyeIndex",
         };
 
-        private readonly ShadowDepth _depth = new();
+        private readonly GlslCoordinates _coordinates = new();
+        private GlslFlow.Block[] _flow;
+        private GlslFlow.Block[] Flow => _flow ??= _main?.compoundStatement() is { } body
+            ? GlslFlow.Blocks(body).ToArray() : [];
 
         /// <summary>
         /// Names the shader's Properties block declares.  A uniform in this set is a
@@ -259,7 +262,8 @@ namespace ShaderRipper.Emit
         public static Result Translate(string glsl, ICollection<string> properties = null) =>
             Translate(new GlslSource(glsl), properties);
 
-        internal static Result Translate(GlslSource source, ICollection<string> properties)
+        internal static Result Translate(GlslSource source, ICollection<string> properties,
+                                         IReadOnlySet<string> captures = null)
         {
             var result = new Result { ParseErrors = source.Errors };
             if (source.Errors > 0 || source.Stages.Count == 0) return result;
@@ -267,7 +271,7 @@ namespace ShaderRipper.Emit
             var stages = source.Stages.Select(stage => new GlslTranslator(source.Text, stage, props)).ToArray();
             var scope = new ProgramScope();
             foreach (var stage in stages) scope.Add(stage);
-            result.Hlsl = scope.Write(stages);
+            result.Hlsl = scope.Write(stages, captures);
             return result;
         }
 
@@ -301,7 +305,7 @@ namespace ShaderRipper.Emit
         private static readonly Dictionary<string, string> SynthHelperText =
             new(StringComparer.Ordinal)
         {
-            ["cubeDepth"] = ShadowDepth.CubeHelper,
+            ["cubeDepth"] = GlslCoordinates.CubeHelper,
             ["mix"] = MixHelpers(),
             ["mod"] = string.Concat(new[] { "float", "float2", "float3", "float4" }
                 .Select(type => $"{type} _sri_mod({type} x, {type} y) {{ return x - y * floor(x / y); }}\n")
@@ -494,16 +498,16 @@ namespace ShaderRipper.Emit
             var statements = _main?.compoundStatement()?.statement();
             if (statements != null)
             {
-                var blocks = GlslFlow.Blocks(_main.compoundStatement()).ToArray();
-                _depth.Analyze(blocks, _vertex, Identifier,
+                var blocks = Flow;
+                _coordinates.AnalyzeDepth(blocks, _vertex, Identifier,
                     _varyings.Select(v => v.Field.Name).ToHashSet(StringComparer.Ordinal),
                     _samplerKind.TryGetValue("hlslcc_zcmp_ShadowMapTexture", out var shadow) && shadow == "samplerCubeShadow");
-                if (_depth.Changed) _usedClipPos = true;
-                if (_depth.CubeSamples) _synthHelpers.Add("cubeDepth");
+                if (_coordinates.Changed) _usedClipPos = true;
+                if (_coordinates.CubeSamples) _synthHelpers.Add("cubeDepth");
                 foreach (var block in blocks)
                 {
                     var plan = GlslTransforms.Plan(block, n => Identifier(n) ?? n,
-                        _arrays, _depth.Claimed, _matrixColumns);
+                        _arrays, _coordinates.Claimed, _matrixColumns);
                     foreach (var (node, text) in plan.Replacements) _statementEdits.Add(node, text);
                     _usedClipPos |= plan.UsedClipPos;
                     _usedTransformTex |= plan.UsedTransformTex;
@@ -527,16 +531,17 @@ namespace ShaderRipper.Emit
                 builder.Append("    ").Append(line).Append('\n');
         }
 
-        private string RenderDepth(ShadowDepth.Rewrite edit)
+        private string RenderCoordinate(GlslCoordinates.Rewrite edit)
         {
             var value = edit.Argument;
             string name = Identifier(value.Name) ?? value.Name;
             if (value.Lanes.Length > 0) name += "." + value.Lanes;
             return edit.Kind switch
             {
-                ShadowDepth.Operation.Fog => $"UNITY_Z_0_FAR_FROM_CLIPSPACE({name})",
-                ShadowDepth.Operation.LinearBias => $"UnityApplyLinearShadowBias({name}).z",
-                ShadowDepth.Operation.CubeComparison =>
+                GlslCoordinates.Operation.GrabScreen => $"ComputeGrabScreenPos({name}).xy",
+                GlslCoordinates.Operation.Fog => $"UNITY_Z_0_FAR_FROM_CLIPSPACE({name})",
+                GlslCoordinates.Operation.LinearBias => $"UnityApplyLinearShadowBias({name}).z",
+                GlslCoordinates.Operation.CubeComparison =>
                     $"UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, _sriCubeCoord({name}))",
                 _ => throw new ArgumentOutOfRangeException(nameof(edit))
             };
@@ -615,7 +620,7 @@ namespace ShaderRipper.Emit
 
         private void Write(ParserRuleContext node, StringBuilder output)
         {
-            if (_depth.TryGet(node, out var edit)) { output.Append(RenderDepth(edit)); return; }
+            if (_coordinates.TryGet(node, out var edit)) { output.Append(RenderCoordinate(edit)); return; }
             if (node is GlslParser.StatementContext st && _statementEdits.TryGetValue(st, out string replacement))
             {
                 output.Append(replacement);

@@ -7,9 +7,9 @@ namespace ShaderRipper.Emit;
 
 /// <summary>Recover Unity's platform-dependent depth operations from parsed GLSL.
 /// Edits address original nodes, so unrelated expressions retain their source.</summary>
-internal sealed class ShadowDepth
+internal sealed partial class GlslCoordinates
 {
-    internal enum Operation { Fog, LinearBias, CubeComparison }
+    internal enum Operation { Fog, LinearBias, CubeComparison, GrabScreen }
     internal readonly record struct Rewrite(Operation Kind, Ref Argument);
     private readonly Dictionary<ParserRuleContext, Rewrite> _edits = new();
     public readonly HashSet<G.StatementContext> Claimed = new();
@@ -36,7 +36,7 @@ internal sealed class ShadowDepth
 
         """;
 
-    public void Analyze(IReadOnlyList<Block> blocks, bool vertex, Func<string, string> identifier,
+    public void AnalyzeDepth(IReadOnlyList<Block> blocks, bool vertex, Func<string, string> identifier,
                         IReadOnlySet<string> varyingNames, bool cubeSampler)
     {
         if (blocks.Count == 0) return;
