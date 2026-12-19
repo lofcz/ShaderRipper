@@ -1529,6 +1529,7 @@ namespace ShaderRipper.Emit
             var withMacro = TransformTexChain.Fold(folded);
             if (withMacro != null) { folded = withMacro; _usedTransformTex = true; }
             RestoreFogDepth(folded);
+            if (ShadowDepth.Fold(folded, _vertex)) _usedClipPos = true;
             _sb.Clear();
             foreach (string one in folded)
                 _sb.Append(_matrixColumns.Count == 0 ? one : MatrixIndex.Replace(one, ReadMatrixColumn)).Append('\n');
