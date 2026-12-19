@@ -265,7 +265,9 @@ namespace ShaderRipper.Plugin.Compute
             // Unity's compute pipeline dispatches by kernel name, and the name only
             // exists for it if a `#pragma kernel` line declares it.  One line per
             // kernel, before any body.
-            bool separateKernels = kernels.Count > 1 && kernels.Any(k => k.HasNamedBuffers);
+            var plan = ComputeHlsl.Prepare(kernels.Select(k => new ComputeHlsl.Kernel(
+                SafeName(k.Name), Threads(k), k.Hlsl, k.HasNamedBuffers)).ToList());
+            bool separateKernels = plan.Isolated;
             string kernelDefine = "SHADERRIPPER_KERNEL_";
             if (separateKernels)
                 while (asset.LocalKeywords.Concat(asset.GlobalKeywords)
@@ -279,214 +281,15 @@ namespace ShaderRipper.Plugin.Compute
             }
             sb.Append('\n');
 
-            if (separateKernels)
+            if (plan.Declarations.Length > 0) sb.Append(plan.Declarations).Append("\n\n");
+            for (int i = 0; i < plan.Bodies.Length; ++i)
             {
-                for (int i = 0; i < kernels.Count; i++)
-                {
-                    var kernel = kernels[i];
-                    sb.Append("#if defined(").Append(kernelDefine).Append(i).Append(")\n");
-                    sb.Append(kernel.Hlsl.Replace("void CSMain(",
-                        Threads(kernel) + "\nvoid " + SafeName(kernel.Name) + "(", StringComparison.Ordinal));
-                    sb.Append("\n#endif\n\n");
-                }
-                return sb.ToString();
-            }
-
-            // Split every body first: the shared declarations are the union of the
-            // non-function items, and the functions are what each kernel contributes.
-            var perKernel = new List<(ComputeKernelText kernel, List<HlslTree.Item> decls,
-                                      List<HlslTree.Item> fns)>();
-            foreach (var k in kernels)
-            {
-                var items = HlslTree.Split(k.Hlsl, out _);
-                if (items.Count == 0 || items.Any(i => i.Kind == "raw"))
-                {
-                    // A body the grammar could not split is emitted whole; it is
-                    // still better than dropping the kernel.
-                    perKernel.Add((k, new List<HlslTree.Item>(), new List<HlslTree.Item>
-                    {
-                        new() { Kind = "raw", Text = k.Hlsl },
-                    }));
-                    continue;
-                }
-                perKernel.Add((k,
-                    items.Where(i => i.Kind != "func" && i.Kind != "semi" && !IsBanner(i.Text))
-                         .Select(CloneItem).ToList(),
-                    items.Where(i => i.Kind == "func").ToList()));            }
-
-            // Declarations, deduplicated: a cbuffer, struct or resource two kernels
-            // both read is declared once.  Two cases need more than "keep the first":
-            //
-            //   * a cbuffer's extent is declared per program, and one kernel's
-            //     `CB0[1]` says nothing about another's `CB0[4]`, so the WIDEST wins
-            //     (`cb0[3]` past the end of a one-row buffer is X3504);
-            //   * the same register bound to a DIFFERENT type -- `t0` as a Texture2D
-            //     in one kernel and a Texture2DArray in another.  One HLSL file cannot
-            //     declare `t0` twice, so the later kernel's copy is renamed and its
-            //     body rewritten to match.  Both are real declarations of the same
-            //     register; only the name has to differ.
-            var order = new List<HlslTree.Item>();
-            var at = new Dictionary<string, int>(StringComparer.Ordinal);
-            var renames = new List<(string from, string to)>[perKernel.Count];
-            for (int i = 0; i < perKernel.Count; i++)
-            {
-                var (_, decls, _) = perKernel[i];
-                foreach (var it in decls)
-                {
-                    // A plain declaration's identifier is not carried by the parse
-                    // tree (only a cbuffer/struct/function name is), so it is read
-                    // from the text: everything before the `:` or `=` or `;`.
-                    if (it.Name.Length == 0 && it.Kind == "decl") it.Name = DeclName(it.Text);
-                    string key = it.Name.Length > 0 ? it.Name : it.Text;
-                    if (!at.TryGetValue(key, out int idx))
-                    {
-                        at[key] = order.Count;
-                        order.Add(it);
-                        continue;
-                    }
-                    var kept = order[idx];
-                    if (it.Kind == "cbuffer" && CbRows(it.Text) > CbRows(kept.Text))
-                    {
-                        order[idx] = it;
-                        continue;
-                    }
-                    if (it.Text == kept.Text) continue;
-                    // A texture and its sampler are not the same declaration: a
-                    // sampler for a texture the FIRST kernel declared still has to be
-                    // emitted even though its name is already taken.  Only the
-                    // texture types conflict.
-                    if (it.Name.StartsWith("sampler_", StringComparison.Ordinal) &&
-                        kept.Name == it.Name)
-                    {
-                        order.Add(it);
-                        continue;
-                    }
-
-                    // Same name, different declaration: rename this kernel's copy.
-                    // `register(t0)` names the binding, not the variable, so it stays
-                    // as it was -- the copy still occupies the same register.
-                    string renamed = key + "_" + (i + 1);
-                    it.Text = ReplaceWord(it.Text, key, renamed)
-                        .Replace("register(" + renamed + ")", "register(" + key + ")");
-                    it.Name = renamed;
-                    (renames[i] ??= new()).Add((key, renamed));
-                    order.Add(it);
-                    // The sampler that belongs to a renamed texture follows it, or the
-                    // pair stops naming the same binding.
-                    foreach (var sampler in decls.Where(d => d.Name == "sampler_" + key).ToList())
-                    {
-                        string newName = "sampler_" + renamed;
-                        sampler.Text = ReplaceWord(sampler.Text, "sampler_" + key, newName);
-                        sampler.Name = newName;
-                        (renames[i] ??= new()).Add(("sampler_" + key, newName));
-                        order.Add(sampler);
-                    }
-                }
-            }
-            foreach (var it in order) sb.Append(it.Text).Append('\n');
-            if (order.Count > 0) sb.Append('\n');
-
-            for (int i = 0; i < perKernel.Count; i++)
-            {
-                var (kernel, _, fns) = perKernel[i];
-                foreach (var fn in fns)
-                {
-                    string body = fn.Text;
-                    if (body.Contains("void CSMain(", StringComparison.Ordinal))
-                        body = body.Replace("void CSMain(", "void " + SafeName(kernel.Name) + "(",
-                                            StringComparison.Ordinal);
-                    if (renames[i] != null)
-                        foreach (var (from, to) in renames[i]) body = RenameBody(body, from, to);
-                    sb.Append(Threads(kernel)).Append('\n').Append(body).Append('\n');
-                }
+                if (separateKernels) sb.Append("#if defined(").Append(kernelDefine).Append(i).Append(")\n");
+                sb.Append(plan.Bodies[i]).Append('\n');
+                if (separateKernels) sb.Append("#endif\n\n");
             }
             return sb.ToString();
         }
-
-        /// <summary>
-        /// Rename a resource in a kernel body, leaving a <c>register(...)</c> alone.
-        ///
-        /// The binding is the one thing that must NOT follow the identifier: the
-        /// renamed copy still occupies the same register, which is the whole reason
-        /// it could not keep the name.
-        /// </summary>
-        private static string RenameBody(string body, string from, string to)
-        {
-            var sb = new System.Text.StringBuilder(body.Length);
-            int i = 0;
-            while (i < body.Length)
-            {
-                int at = body.IndexOf("register(", i, StringComparison.Ordinal);
-                int stop = at < 0 ? body.Length : at;
-                sb.Append(ReplaceWord(body[i..stop], from, to));
-                if (at < 0) break;
-
-                int close = body.IndexOf(')', at);
-                if (close < 0) close = body.Length - 1;
-                sb.Append(body[at..(close + 1)]);
-                i = close + 1;
-            }
-            return sb.ToString();
-        }
-
-        /// <summary>
-        /// Replace an identifier wherever it appears as a whole word, so `t0` is
-        /// renamed without touching `t01`, `_t0` or a comment's prose.
-        /// </summary>
-        private static string ReplaceWord(string text, string from, string to) =>
-            System.Text.RegularExpressions.Regex.Replace(
-                text, @"(?<![A-Za-z0-9_])" + System.Text.RegularExpressions.Regex.Escape(from) + @"(?![A-Za-z0-9_])",
-                to);
-
-        /// <summary>
-        /// The identifier a simple declaration introduces: the last word before the
-        /// register binding, the initializer or the semicolon.
-        ///
-        /// <c>Texture2D t0 : register(t0);</c> -&gt; <c>t0</c>, <c>static float4 _x0[4];</c>
-        /// -&gt; <c>_x0</c>, <c>RWByteAddressBuffer u0;</c> -&gt; <c>u0</c>.
-        /// </summary>
-        private static string DeclName(string text)
-        {
-            string s = text;
-            int colon = s.IndexOf(':');
-            if (colon >= 0) s = s[..colon];
-            int semi = s.IndexOf(';');
-            if (semi >= 0) s = s[..semi];
-            int assign = s.IndexOf('=');
-            if (assign >= 0) s = s[..assign];
-
-            var m = System.Text.RegularExpressions.Regex.Matches(s.Trim(),
-                @"[A-Za-z_][A-Za-z0-9_]*");
-            if (m.Count == 0) return "";
-            // `uint2 gridsize` and `static float4 _x0` both end with the name; a
-            // declaration with no type at all (`t0;`) has it as the only word.
-            return m[m.Count - 1].Value;
-        }
-
-        /// <summary>
-        /// A mutable copy of a declaration item: the shared-declaration pass rewrites
-        /// the text of a renamed resource, and the item still belongs to its kernel.
-        /// </summary>
-        private static HlslTree.Item CloneItem(HlslTree.Item it) => new()
-        {
-            Kind = it.Kind,
-            Text = it.Text,
-            Name = it.Name,
-            Register = it.Register,
-        };
-
-        /// <summary>The row count a cbuffer declaration spells (<c>float4 cb0[N];</c>).</summary>
-        private static int CbRows(string text)
-        {
-            var m = System.Text.RegularExpressions.Regex.Match(text, @"\[\s*(\d+)\s*\]");
-            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
-        }
-
-        /// <summary>The translator's own banner, which the file already states once.</summary>
-        private static bool IsBanner(string text) =>
-            text.StartsWith("// translated from a DXBC", StringComparison.Ordinal) ||
-            text.StartsWith("// grammar -> AST", StringComparison.Ordinal) ||
-            text.StartsWith("// profile:", StringComparison.Ordinal);
 
         /// <summary>The <c>[numthreads(x, y, z)]</c> attribute a kernel declared.</summary>
         private static string Threads(ComputeKernelText k) =>

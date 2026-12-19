@@ -18,6 +18,75 @@ public class ComputeSyntaxTests
     }
 
     [Test]
+    public void EmittedKernelKeepsSystemValuesWhenBindingsAreReleased()
+    {
+        var module = ShaderRipper.Ast.Module.Read("""
+            cs_5_0
+            dcl_resource_raw t0
+            dcl_uav_raw u0
+            dcl_input vThreadID.x
+            dcl_temps 1
+            dcl_thread_group 16, 1, 1
+            ld_raw_indexable(raw_buffer)(mixed,mixed,mixed,mixed) r0.x, vThreadID.x, t0.xyxx
+            store_raw u0.x, vThreadID.x, r0.x
+            ret
+            """);
+        string source = HlslEmitter.Emit(module, standalone: true).Hlsl;
+        var plan = ComputeHlsl.Prepare([new("Copy", "[numthreads(16, 1, 1)]", source)]);
+        string body = ShaderLab.WithoutRegisterBindings("#pragma kernel Copy\n" + plan.Bodies[0]);
+        Assert.That(body, Does.Contain("[numthreads(16, 1, 1)]\nvoid Copy(uint3 svThreadID : SV_DispatchThreadID)")
+            .And.Contain("ByteAddressBuffer t0;").And.Not.Contain("register("));
+        Assert.That(HlslTree.Parse(body).Errors, Is.Zero);
+    }
+
+    [Test]
+    public void PositionalKernelsShareTheWidestDeclarationAndOnlyRenameTheEntry()
+    {
+        const string first = Buffer + "// void CSMain() is the entry\nvoid /*entry*/ CSMain () { float v = cb0[1].x; }";
+        const string second = "cbuffer CB0 : register(b0) { float4 cb0[4]; }; void CSMain() { float v = cb0[3].x; }";
+        var plan = ComputeHlsl.Prepare([
+            new("First", "[numthreads(1, 2, 3)]", first),
+            new("Second", "[numthreads(4, 5, 6)]", second)]);
+        Assert.That(plan.Isolated, Is.False);
+        Assert.That(plan.Declarations, Does.Contain("float4 cb0[4];"));
+        Assert.That(plan.Bodies[0], Does.Contain("// void CSMain() is the entry")
+            .And.Contain("[numthreads(1, 2, 3)]\nvoid /*entry*/ First ()").And.Not.Contain("cbuffer"));
+        Assert.That(plan.Bodies[1], Does.Contain("void Second()").And.Contain("cb0[3].x"));
+        Assert.That(HlslTree.Parse(plan.Declarations + "\n" + string.Join("\n", plan.Bodies)).Errors, Is.Zero);
+    }
+
+    [Test]
+    public void ConflictingTypesKeepTheirOriginalSamplerAndKernelLocalBindings()
+    {
+        const string first = "ByteAddressBuffer t0 : register(t0); void CSMain() { t0.Load(0); }";
+        const string second = """
+            SamplerState sampler_t0 : register(s0);
+            Texture2D t0 : register(t0);
+            void CSMain() { t0.Sample(sampler_t0, float2(0,0)); }
+            """;
+        var plan = ComputeHlsl.Prepare([
+            new("Raw", "[numthreads(1,1,1)]", first),
+            new("Texture", "[numthreads(2,2,2)]", second)]);
+        Assert.That(plan.Isolated, Is.True);
+        Assert.That(plan.Declarations, Is.Empty);
+        Assert.That(plan.Bodies[0], Does.Contain("ByteAddressBuffer t0 : register(t0);").And.Contain("void Raw()"));
+        Assert.That(plan.Bodies[1], Does.Contain("void Texture()").And.Contain("t0.Sample(sampler_t0,"));
+    }
+
+    [Test]
+    public void UnsplittableKernelsAndExistingAttributesArePreserved()
+    {
+        const string malformed = "void CSMain() { @ }";
+        const string attributed = "void helper() {} [numthreads(1,2,3)] void CSMain() { helper(); }";
+        var plan = ComputeHlsl.Prepare([
+            new("Unknown", "[numthreads(1,1,1)]", malformed),
+            new("Ready", "[numthreads(1,2,3)]", attributed)]);
+        Assert.That(plan.Isolated, Is.True);
+        Assert.That(plan.Bodies[0], Is.EqualTo(malformed));
+        Assert.That(plan.Bodies[1], Is.EqualTo("void helper() {} [numthreads(1,2,3)] void Ready() { helper(); }"));
+    }
+
+    [Test]
     public void ReadSitesRespectScopeAndKeepComments()
     {
         const string body = """
