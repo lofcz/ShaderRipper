@@ -90,7 +90,7 @@ internal static class HlslStatements
         Write Lower(ParserRuleContext node)
         {
             if (node is not H.SimpleStmtContext s ||
-                s.simpleStatement().expression()?.assignmentExpression() is not [H.AssignExprContext a])
+                s.simpleStatement().expression()?.assignmentExpression() is not [var expression])
                 return null;
             for (int i = node.Start.TokenIndex; i <= node.Stop.TokenIndex; i++)
             {
@@ -98,7 +98,12 @@ internal static class HlslStatements
                 if (token.Type is H.LINE_COMMENT or H.BLOCK_COMMENT ||
                     token.Type == H.IDENT && sensitive.Contains(token.Text)) return null;
             }
-            return Assign(Read(a.unaryExpression()), Read(a.assignmentExpression()));
+            return expression switch
+            {
+                H.AssignExprContext a => Assign(Read(a.unaryExpression()), Read(a.assignmentExpression())),
+                H.AddAssignExprContext a => Accumulate(Read(a.unaryExpression()), Read(a.assignmentExpression())),
+                _ => null
+            };
         }
 
         var edits = new HlslEdits(source);

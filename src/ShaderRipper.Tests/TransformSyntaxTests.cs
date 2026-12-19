@@ -97,6 +97,22 @@ public class TransformSyntaxTests
     }
 
     [Test]
+    public void AddAssignmentRequiresTheSameAccumulator()
+    {
+        const string product = "acc = v.yyyy*M[1]; acc = (M[0]*v.xxxx)+acc; acc += M[2]*v.zzzz;";
+        const string final = "acc += M[3];";
+        const string expected = "acc = mul(M, float4(v.xyz, 1.0));";
+        string Fold(string end) => MatrixChain.FoldText("float4x4 M; void main(){float4 acc;" + product + end + "}", false);
+        Assert.That(Fold(final), Does.Contain(expected));
+        Assert.That(Fold("other += M[3];"), Does.Contain("other += M[3];").And.Not.Contain(expected));
+        Assert.That(Fold("acc.xy += M[3].xy;"), Does.Contain("acc.xy += M[3].xy;"));
+        var glsl = Glsl(product + final);
+        var changes = GlslTransforms.Plan(glsl, n => n, [], null, ["M"]).Replacements;
+        Assert.That(changes[glsl.Context.statement(3)], Is.EqualTo(expected));
+        Assert.That(changes[glsl.Context.statement(2)], Is.Empty);
+    }
+
+    [Test]
     public void ParameterShadowingAndStrictVariablesPreventUnsafeTransforms()
     {
         const string product = "t = M[0] * v.x; t = M[1] * v.y + t;";

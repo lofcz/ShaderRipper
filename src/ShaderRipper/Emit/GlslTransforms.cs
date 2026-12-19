@@ -80,19 +80,23 @@ internal static class GlslTransforms
             _ => null
         };
 
-        Write Convert(F.Assignment a)
+        var nodes = block.Context.statement();
+        Write Convert(G.StatementContext node, int index)
         {
-            if (a?.Node is not G.SimpleStmtContext s || blocked?.Contains(s) == true ||
-                sensitive.Contains(a.Target.Name) || s.simpleStatement().expression() == null) return null;
+            if (node is not G.SimpleStmtContext s || blocked?.Contains(s) == true ||
+                s.simpleStatement().expression() is not { } expression) return null;
+            if (expression.assignmentExpression() is [G.AddAssignExprContext add])
+                return Accumulate(Read(F.Read(add.unaryExpression())), Read(F.Read(add.assignmentExpression())));
+            if (block.Statements[index] is not { } a || sensitive.Contains(a.Target.Name)) return null;
             return Assign(new Ref(Map(a.Target.Name), a.Target.Lanes), Read(a.Value));
         }
 
-        var ir = new Block(block.Statements.Select(Convert).ToArray(), arrayNames, matrixNames);
+        var ir = new Block(nodes.Select(Convert).ToArray(), arrayNames, matrixNames);
         if (collision) return new Result([], false, false);
         foreach (var local in scratch) ir.LocalDeclarations.Add(local.Key, local.Value);
         MatrixChain.Apply(ir, true);
         TransformTexChain.Apply(ir);
-        return new Result(ir.Changes.ToDictionary(kv => block.Statements[kv.Key].Node, kv => kv.Value),
+        return new Result(ir.Changes.ToDictionary(kv => nodes[kv.Key], kv => kv.Value),
                           ir.UsedClipPos, ir.UsedTransformTex);
     }
 }

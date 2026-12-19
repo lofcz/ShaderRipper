@@ -46,6 +46,9 @@ internal static class TransformIR
     internal static Write Assign(Expr target, Expr value) =>
         target is Ref { Writable: true } v && value != null ? new Write(v, value) : null;
 
+    internal static Write Accumulate(Expr target, Expr value) =>
+        value == null ? null : Assign(target, new Sum(target, value));
+
     internal sealed class Block(Write[] statements, IEnumerable<string> arrays, IEnumerable<string> matrices)
     {
         private readonly HashSet<string> _arrays = new(arrays, StringComparer.Ordinal);
