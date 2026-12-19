@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Text;
 
@@ -63,8 +64,24 @@ namespace ShaderRipper.Data
                         break;
 
                     case BlobFormat.Glsl:
-                        p.Text = ReadText(payload, at, off + size);
-                        p.Length = p.Text.Length;
+                        // The source is a length-prefixed UTF-8 byte array. A
+                        // four-byte-aligned array has no NUL before the next
+                        // serialized field, which may start with printable data.
+                        int available = off + size - at;
+                        int bytes = at - off >= sizeof(int)
+                            ? BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at - sizeof(int)))
+                            : 0;
+                        if (bytes >= 6 && bytes <= available)
+                        {
+                            p.Length = bytes;
+                            p.Text = Encoding.UTF8.GetString(payload, at, bytes).TrimEnd('\0');
+                        }
+                        else
+                        {
+                            // Unframed legacy slots are bounded by the slot itself.
+                            p.Text = ReadText(payload, at, off + size);
+                            p.Length = Encoding.UTF8.GetByteCount(p.Text);
+                        }
                         break;
 
                     case BlobFormat.Metal:

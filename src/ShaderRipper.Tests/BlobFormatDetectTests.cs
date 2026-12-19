@@ -53,6 +53,28 @@ public class BlobFormatDetectTests
     }
 
     [Test]
+    public void GlslLengthStopsBeforeAnAdjacentPrintableMetadataField()
+    {
+        string source = "#version 430\n#ifdef VERTEX\n// α\nvoid main(){}\n#endif\n";
+        while (System.Text.Encoding.UTF8.GetByteCount(source) % 4 != 0) source += "\n";
+        var code = System.Text.Encoding.UTF8.GetBytes(source);
+        var payload = Bytes(1, 16, (uint)code.Length + 8, 0, (uint)code.Length)
+            .Concat(code).Concat(Bytes(0x3f)).ToArray();
+        var shader = ProgramSource.Extract(payload).Single();
+        Assert.That(shader.Length, Is.EqualTo(code.Length));
+        Assert.That(shader.Text, Is.EqualTo(source));
+        Assert.That(Emit.GlslTranslator.Translate(shader.Text).ParseErrors, Is.Zero);
+    }
+
+    [Test]
+    public void GlslUnframedSlotCannotReadLengthFromPreviousSlot()
+    {
+        var source = Ascii("#version 430\nvoid main(){}");
+        var payload = Bytes(1, 16, (uint)source.Length, 8).Concat(source).Concat(Ascii("extra")).ToArray();
+        Assert.That(ProgramSource.Extract(payload).Single().Text, Is.EqualTo("#version 430\nvoid main(){}"));
+    }
+
+    [Test]
     public void GlslIsRecognisedPastAUtf8BomAndBlankLines()
     {
         var bytes = new byte[] { 0xEF, 0xBB, 0xBF }
