@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text.RegularExpressions;
+using ShaderRipper.Resolve;
 using ShaderRipper.Ast;
 using ShaderRipper.Data;
 
@@ -57,52 +57,22 @@ namespace ShaderRipper.Emit
         public readonly Dictionary<int, List<Member>> Members = new();
 
         /// <summary>Register -> row -> the identifier the body should use.</summary>
-        public readonly Dictionary<int, Dictionary<int, string>> RowName = new();
+        private readonly Dictionary<int, Dictionary<int, RowValue>> RowName = new();
 
-        /// <summary>Why a register kept the array shape, for the note in the output.</summary>
         public readonly Dictionary<int, string> Fallback = new();
 
-        /// <summary>
-        /// A named constant-buffer row: <c>_EnvMatrix[2]</c> is column 2 of a
-        /// matrix, <c>unity_WorldToShadow[1]#0</c> is column 0 of element 1 of a
-        /// matrix array.  The two shapes are kept apart because the first folds a
-        /// whole matrix into one <c>float4 name[n]</c>, while the second cannot: its
-        /// elements are already indexed by the body, so each column stays its own
-        /// <c>float4</c>.
-        /// </summary>
-        private static readonly Regex MatrixRow =
-            new(@"^([A-Za-z_]\w*(?:\[\d+\])?)(?:\[(\d+)\]|#(\d+))$",
-                RegexOptions.CultureInvariant);
+        private sealed record RowValue(CbPath Member, CbPath[] Parts = null)
+        {
+            public override string ToString() => Parts == null ? Member.ToString()
+                : $"float4({string.Join(", ", Parts.Select(p => p.ToString()))})";
 
-        private static readonly Regex Identifier =
-            new(@"^[A-Za-z_]\w*$", RegexOptions.CultureInvariant);
-
-        /// <summary>
-        /// Column index a <see cref="MatrixRow"/> match carries.  A matrix folds its
-        /// columns into `<c>name[i]</c>`; an array element spells them
-        /// `<c>name[k]#i</c>`, so the two groups are checked in turn.
-        /// </summary>
-        private static int MatrixCol(Match m) =>
-            int.Parse(m.Groups[m.Groups[2].Success ? 2 : 3].Value, CultureInfo.InvariantCulture);
-
-        /// <summary>
-        /// A matrix column as the resolver spells it: <c>(_EnvMatrix._m00_m10_m20_m30)</c>
-        /// is column 0 of the matrix, i.e. the four floats a single constant-buffer
-        /// row holds. The column is tracked as <c>_EnvMatrix[0]</c> during layout
-        /// and folding. Reads from native HLSL matrices use a column swizzle.
-        ///
-        /// An array element carries its own index -- <c>(unity_WorldToShadow[2]._m01_...)</c>
-        /// is column 2 of element 0 -- so the brackets are part of the name.
-        /// </summary>
-        private static readonly Regex MatrixColumnExpr =
-            new(@"^\(\s*([A-Za-z_]\w*(?:\[\d+\])?)\s*\._m\d(\d)(?:_m\d\d)+\)$",
-                RegexOptions.CultureInvariant);
-
-        private static readonly Regex LaneMember =
-            new(@"^([A-Za-z_]\w*)\.([xyzw])$", RegexOptions.CultureInvariant);
-
-        private static readonly Regex LaneMatrix =
-            new(@"^([A-Za-z_]\w*)\[(\d+)\]\.([xyzw])$", RegexOptions.CultureInvariant);
+            public RowValue Rename(Dictionary<string, string> aliases)
+            {
+                CbPath RenamePath(CbPath p) => p.Name != null && aliases.TryGetValue(p.Name, out var name)
+                    ? p with { Name = name } : p;
+                return new(RenamePath(Member), Parts?.Select(RenamePath).ToArray());
+            }
+        }
 
         public bool IsArray(int reg) => ArrayForm.TryGetValue(reg, out bool a) && a;
 
@@ -254,15 +224,10 @@ namespace ShaderRipper.Emit
         /// </summary>
         private string SliceConstructor(int reg, int row, string lanes)
         {
-            string name = Row(reg, row);
-            if (name == null || !name.StartsWith("float4(", StringComparison.Ordinal) ||
-                !name.EndsWith(")", StringComparison.Ordinal))
-                return null;
-            var parts = name[7..^1].Split(", ");
-            if (parts.Length != 4) return null;
+            if (Value(reg, row)?.Parts is not { Length: 4 } parts) return null;
             if (lanes.Any(c => "xyzw".IndexOf(c) < 0)) return null;
 
-            var picked = lanes.Select(c => parts["xyzw".IndexOf(c)]).ToArray();
+            var picked = lanes.Select(c => parts["xyzw".IndexOf(c)].ToString()).ToArray();
             if (picked.Length == 1) return picked[0];
             if (picked.All(p => p == picked[0])) return picked[0];
             return $"float{picked.Length}({string.Join(", ", picked)})";
@@ -280,13 +245,17 @@ namespace ShaderRipper.Emit
             return null;
         }
 
-        public string Row(int reg, int row) =>
+        private RowValue Value(int reg, int row) =>
             RowName.TryGetValue(reg, out var rows) && rows.TryGetValue(row, out var n) ? n : null;
+
+        public string Row(int reg, int row) => Value(reg, row)?.ToString();
+
+        public CbPath RowPath(int reg, int row) => Value(reg, row)?.Member ?? default;
 
         public string ReadRow(int reg, int row)
         {
             string name = Row(reg, row);
-            if (name == null || !name.EndsWith(']') || !Members.TryGetValue(reg, out var members))
+            if (RowPath(reg, row) is not { Column: not null, Lane: null } || !Members.TryGetValue(reg, out var members))
                 return name;
 
             var matrix = members.FirstOrDefault(m => m.Matrix && row >= m.Row && row - m.Row < m.Rows);
@@ -339,13 +308,13 @@ namespace ShaderRipper.Emit
                 // row.  A row may hold several members (`float _FaceDilate` beside
                 // `float _OutlineSoftness`), which is why the lane map exists: the
                 // row-level answer alone would have to drop those names.
-                var names = new Dictionary<int, string>();
+                var names = new Dictionary<int, CbPath>();
                 foreach (var kv in cb.RowExpr.Where(k => k.Key.cb == reg))
-                    names[kv.Key.row] = Normalise(kv.Value);
+                    names[kv.Key.row] = CbPath.Parse(kv.Value);
 
-                var lanes = new Dictionary<(int row, int col), string>();
+                var lanes = new Dictionary<(int row, int col), CbPath>();
                 foreach (var kv in cb.CompExpr.Where(k => k.Key.cb == reg))
-                    lanes[(kv.Key.row, kv.Key.comp)] = kv.Value;
+                    lanes[(kv.Key.row, kv.Key.comp)] = CbPath.Parse(kv.Value);
 
                 // A buffer Unity itself defines has a published layout.  Where this
                 // program reads only part of a row -- a vertex shader that touches
@@ -375,8 +344,8 @@ namespace ShaderRipper.Emit
                     {
                         var gone = members.FirstOrDefault(m => m.Name == kv.Key);
                         if (gone != null) members.Remove(gone);
-                        foreach (var r in rows.Where(r => r.Value == kv.Key).ToList())
-                            rows[r.Key] = kv.Value;
+                        foreach (var r in rows.Where(r => r.Value.Member == new CbPath(kv.Key)).ToList())
+                            rows[r.Key] = new(CbPath.Parse(kv.Value));
                     }
                     members = RemoveOverlaps(members);
                 }
@@ -414,8 +383,7 @@ namespace ShaderRipper.Emit
                 if (aliases.Count == 0) continue;
                 var rows = RowName[register];
                 foreach (int row in rows.Keys.ToArray())
-                    rows[row] = Regex.Replace(rows[row], @"(?<![.\w])[A-Za-z_]\w*",
-                        name => aliases.GetValueOrDefault(name.Value, name.Value));
+                    rows[row] = rows[row].Rename(aliases);
             }
         }
 
@@ -429,8 +397,8 @@ namespace ShaderRipper.Emit
         /// references the resolver may already have written.
         /// </summary>
         private static void FillFromTable(string cbname, int tableRows, int extent,
-                                          Dictionary<int, string> names,
-                                          Dictionary<(int row, int col), string> lanes,
+                                          Dictionary<int, CbPath> names,
+                                          Dictionary<(int row, int col), CbPath> lanes,
                                           Dictionary<int, int> widths = null)
         {
             int limit = Math.Min(tableRows, extent);
@@ -443,7 +411,7 @@ namespace ShaderRipper.Emit
                     bool any = false;
                     for (int k = 0; k < m.Rows; k++) any |= names.ContainsKey(m.Row + k);
                     if (any) continue;             // do not overrule what the resolver said
-                    for (int k = 0; k < m.Rows; k++) names[m.Row + k] = $"{m.Name}[{k}]";
+                    for (int k = 0; k < m.Rows; k++) names[m.Row + k] = new(m.Name, Column: k);
                     continue;
                 }
                 if (names.ContainsKey(m.Row)) continue;
@@ -453,7 +421,7 @@ namespace ShaderRipper.Emit
                 {
                     if (m.FillsRow)
                     {
-                        names[m.Row] = m.Name;
+                        names[m.Row] = new(m.Name);
                         if (widths != null) widths[m.Row] = 4;
                     }
                     continue;
@@ -470,39 +438,14 @@ namespace ShaderRipper.Emit
                 bool all = true;
                 for (int c = 0; c < 4 && all; c++)
                 {
-                    if (!lanes.TryGetValue((m.Row, c), out var raw) || string.IsNullOrEmpty(raw)) continue;
-                    all = raw == m.Name || raw.StartsWith(m.Name + ".", StringComparison.Ordinal);
+                    if (!lanes.TryGetValue((m.Row, c), out var raw) || raw.Name == null) continue;
+                    all = raw.Name == m.Name && raw.Column == null;
                 }
                 if (!all) continue;
-                names[m.Row] = m.Name;
+                names[m.Row] = new(m.Name);
                 if (widths != null) widths[m.Row] = m.Span;
                 for (int c = 0; c < 4; c++) lanes.Remove((m.Row, c));
             }
-        }
-
-        /// <summary>Row-level member name for this lane, when the body can use one directly.</summary>
-        private static string LaneExpr(Dictionary<int, string> rows, int row, int col, string raw)
-        {
-            var mm = LaneMatrix.Match(raw);
-            if (mm.Success) return raw;                    // a declared matrix element
-            var lm = LaneMember.Match(raw);
-            if (lm.Success) return raw;
-            if (Identifier.IsMatch(raw)) return raw;
-            return null;
-        }
-
-        /// <summary>Turn the resolver's expression spelling into a declarable member name.</summary>
-        private static string Normalise(string raw)
-        {
-            if (string.IsNullOrEmpty(raw)) return raw;
-            var m = MatrixColumnExpr.Match(raw);
-            if (!m.Success) return raw;
-            // A matrix that is itself an array element (`unity_WorldToShadow[2]`)
-            // keeps its element index: the column indices run per element, so
-            // folding them together would print `[2][1]`, which is not a member.
-            string bas = m.Groups[1].Value;
-            int col = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
-            return bas.Contains('[') ? $"{bas}#{col}" : $"{bas}[{col}]";
         }
 
         /// <summary>
@@ -515,15 +458,15 @@ namespace ShaderRipper.Emit
         /// <c>float4 name[n]</c>, declared from its real base when it starts at a
         /// non-zero index.
         /// </summary>
-        private static (List<Member> members, Dictionary<int, string> rows) DeclareMembers(
-            int reg, int extent, Dictionary<int, string> names,
-            Dictionary<(int row, int col), string> lanes,
+        private static (List<Member> members, Dictionary<int, RowValue> rows) DeclareMembers(
+            int reg, int extent, Dictionary<int, CbPath> names,
+            Dictionary<(int row, int col), CbPath> lanes,
             Dictionary<string, int> matrixRows = null,
             SortedDictionary<int, int> readUse = null,
             Dictionary<int, int> widths = null)
         {
             var members = new List<Member>();
-            var rows = new Dictionary<int, string>();
+            var rows = new Dictionary<int, RowValue>();
             var used = new HashSet<string>(StringComparer.Ordinal);
 
             // A matrix is only visible through the rows of it this variant reads: a
@@ -535,14 +478,12 @@ namespace ShaderRipper.Emit
             // index of 3 proves at least four rows, and an index of 0 that is
             // followed by gaps still proves the base.  Taking the larger of the two
             // is what turns "columns 1..2 read" into a complete `float4 M[4]`.
-            var spans = new Dictionary<string, int>(StringComparer.Ordinal);
-            var bases = new Dictionary<string, int>(StringComparer.Ordinal);
+            var spans = new Dictionary<CbPath, int>();
+            var bases = new Dictionary<CbPath, int>();
             foreach (var kv in names)
             {
-                var m = MatrixRow.Match(kv.Value);
-                if (!m.Success) continue;
-                string bas = m.Groups[1].Value;
-                int idx = MatrixCol(m);
+                if (kv.Value is not { Column: int idx, Lane: null }) continue;
+                var bas = kv.Value.Base;
                 bases[bas] = kv.Key - idx;
                 if (!spans.TryGetValue(bas, out int have) || idx + 1 > have) spans[bas] = idx + 1;
             }
@@ -550,13 +491,14 @@ namespace ShaderRipper.Emit
                 foreach (var kv in matrixRows)
                 {
                     if (kv.Value < 2) continue;
-                    if (!spans.TryGetValue(kv.Key, out int have) || kv.Value > have)
-                        spans[kv.Key] = kv.Value;
+                    var key = new CbPath(kv.Key);
+                    if (!spans.TryGetValue(key, out int have) || kv.Value > have)
+                        spans[key] = kv.Value;
                 }
 
             foreach (var kv in spans)
             {
-                string bas = kv.Key;
+                var bas = kv.Key;
                 int span = kv.Value;
                 if (span < 2 || span > 4) continue;
                 if (!bases.TryGetValue(bas, out int baseRow)) continue;
@@ -566,28 +508,24 @@ namespace ShaderRipper.Emit
                 for (int k = 0; k < span; k++)
                 {
                     if (!names.TryGetValue(baseRow + k, out var have)) continue;
-                    var hm = MatrixRow.Match(have);
-                    if (!hm.Success) { clash = true; break; }
-                    if (hm.Groups[1].Value != bas) { clash = true; break; }
+                    if (have.Base != bas || have.Column != k || have.Lane != null) { clash = true; break; }
                 }
                 if (clash) continue;
-                for (int k = 0; k < span; k++) names[baseRow + k] = $"{bas}[{k}]";
+                for (int k = 0; k < span; k++) names[baseRow + k] = bas with { Column = k };
             }
 
             int row = 0;
 
             while (row < extent)
             {
-                string raw = names.TryGetValue(row, out var v) ? v : null;
-
-                if (!string.IsNullOrEmpty(raw))
+                var path = names.GetValueOrDefault(row);
+                string raw = path.Name;
+                if (raw != null)
                 {
-                    var mm = MatrixRow.Match(raw);
-                    if (mm.Success)
+                    if (path is { Column: int idx, Lane: null })
                     {
-                        string bas = mm.Groups[1].Value;
-                        int idx = MatrixCol(mm);
-                        int span = spans.TryGetValue(bas, out int sp) ? sp : 0;
+                        string bas = path.Name;
+                        int span = spans.TryGetValue(path.Base, out int sp) ? sp : 0;
 
                         // A matrix that is itself an array element is already
                         // indexed by the body (`unity_WorldToShadow[0]`), so its
@@ -595,9 +533,9 @@ namespace ShaderRipper.Emit
                         // that spelling does not exist.  Each column becomes its
                         // own float4 named after the element, and the bodies read
                         // it by that name.
-                        if (bas.Contains('['))
+                        if (path.Element is int element)
                         {
-                            string elem = bas.Replace('[', '_').Replace("]", "");
+                            string elem = $"{bas}_{element}";
                             string colName = $"{elem}_col{idx}";
                             if (used.Add(colName))
                             {
@@ -605,7 +543,7 @@ namespace ShaderRipper.Emit
                                 {
                                     Name = colName, Type = "float4", Row = row, Col = 0,
                                 });
-                                rows[row] = colName;
+                                rows[row] = new(new(colName));
                                 row++;
                                 continue;
                             }
@@ -645,7 +583,7 @@ namespace ShaderRipper.Emit
                                     Matrix = matrix,
                                 });
                                 for (int i = 0; i < len; i++)
-                                    rows[baseRow + i] = $"{bas}[{i}]";
+                                    rows[baseRow + i] = new(new(bas, Column: i));
                                 // Skip the whole span, including any row of it this
                                 // variant did not read.
                                 if (baseRow <= row) row = baseRow + len;
@@ -654,7 +592,7 @@ namespace ShaderRipper.Emit
                             }
                         }
                     }
-                    else if (Identifier.IsMatch(raw) && !HasLane(lanes, row) && used.Add(raw))
+                    else if (path.Plain && !HasLane(lanes, row) && used.Add(raw))
                     {
                         // A published table member has the width the include gives
                         // it (`float3 _WorldSpaceCameraPos`); everything else is a
@@ -666,7 +604,7 @@ namespace ShaderRipper.Emit
                             Type = w == 1 ? "float" : w == 2 ? "float2" : w == 3 ? "float3" : "float4",
                             Row = row, Col = 0,
                         });
-                        rows[row] = raw;
+                        rows[row] = new(path);
                         row++;
                         continue;
                     }
@@ -814,7 +752,7 @@ namespace ShaderRipper.Emit
             return kept;
         }
 
-        private static bool HasLane(Dictionary<(int row, int col), string> lanes, int row) =>
+        private static bool HasLane(Dictionary<(int row, int col), CbPath> lanes, int row) =>
             lanes != null && Enumerable.Range(0, 4).Any(c => lanes.ContainsKey((row, c)));
 
         /// <summary>
@@ -826,8 +764,8 @@ namespace ShaderRipper.Emit
         /// <c>float _X</c> at the same offset), which is legal but makes the row
         /// constructor the body uses multi-valued.
         /// </summary>
-        private static bool DeclareLanes(List<Member> members, Dictionary<int, string> rows,
-                                         Dictionary<(int row, int col), string> lanes,
+        private static bool DeclareLanes(List<Member> members, Dictionary<int, RowValue> rows,
+                                         Dictionary<(int row, int col), CbPath> lanes,
                                          int reg, int row, HashSet<string> used, int mask = 0xF)
         {
             if (lanes == null || lanes.Count == 0) return false;
@@ -837,11 +775,11 @@ namespace ShaderRipper.Emit
             // itself -- `float4(_cb0_row2, _cb0_row2.y, ...)`.
             rows.Remove(row);
 
-            var parts = new string[4];
+            var parts = new CbPath[4];
             bool any = false;
             for (int c = 0; c < 4; c++)
             {
-                if (!lanes.TryGetValue((row, c), out var raw) || string.IsNullOrEmpty(raw)) continue;
+                if (!lanes.TryGetValue((row, c), out var raw) || raw.Name == null) continue;
                 any = true;
                 parts[c] = raw;
             }
@@ -852,19 +790,10 @@ namespace ShaderRipper.Emit
             int lane = 0;
             while (lane < 4)
             {
-                string raw = parts[lane];
-                string bas = null;
-                int off = 0;
-                bool matrix = false;
-                if (raw != null)
-                {
-                    var lm = LaneMember.Match(raw);
-                    var mx = LaneMatrix.Match(raw);
-                    if (mx.Success) matrix = true;
-                    else if (lm.Success) { bas = lm.Groups[1].Value; off = "xyzw".IndexOf(lm.Groups[2].Value, StringComparison.Ordinal); }
-                    else if (Identifier.IsMatch(raw)) bas = raw;
-                }
-
+                var raw = parts[lane];
+                bool matrix = raw.Column != null && raw.Lane != null;
+                string bas = raw.Column == null ? raw.Name : null;
+                int off = raw.Lane is char component ? "xyzw".IndexOf(component) : 0;
                 if (matrix || bas == null || off != 0)
                 {
                     // Not the start of a declarable member.  A matrix element needs
@@ -883,12 +812,8 @@ namespace ShaderRipper.Emit
                 int run = 1;
                 while (lane + run < 4)
                 {
-                    string nx = parts[lane + run];
-                    if (nx == null) break;
-                    var lm = LaneMember.Match(nx);
-                    if (!lm.Success) break;
-                    if (lm.Groups[1].Value != bas) break;
-                    if ("xyzw".IndexOf(lm.Groups[2].Value, StringComparison.Ordinal) != run) break;
+                    var next = parts[lane + run];
+                    if (next.Name != bas || next.Column != null || next.Lane != "xyzw"[run]) break;
                     run++;
                 }
 
@@ -919,20 +844,20 @@ namespace ShaderRipper.Emit
             // including the row's own whole-row member, which would make the
             // constructor reference itself -- is read through as `member.lane`;
             // anything wider makes the constructor five arguments wide (X3014).
-            string At(int col)
+            CbPath At(int col)
             {
-                string got = LaneRef(members, lanes, rows, reg, row, col);
-                var mem = members.FirstOrDefault(m => m.Name == got && !m.IsArray && m.Row == row);
+                var got = LaneRef(members, lanes, rows, reg, row, col);
+                var mem = members.FirstOrDefault(m => got.Plain && m.Name == got.Name && !m.IsArray && m.Row == row);
                 if (mem != null && TypeComps(mem.Type) > 1)
-                    return $"{mem.Name}.{"xyzw"[col - mem.Col]}";
+                    return new(mem.Name, Lane: "xyzw"[col - mem.Col]);
                 // A lane that ended up undeclared (this program never reads it) must
                 // not be named in the constructor -- the identifier would not exist.
                 bool declared = mem != null ||
                                 members.Any(m => !m.IsArray && m.Row == row &&
                                                  col >= m.Col && col < m.Col + TypeComps(m.Type));
-                return declared ? got : "0.0f";
+                return declared ? got : default;
             }
-            rows[row] = $"float4({At(0)}, {At(1)}, {At(2)}, {At(3)})";
+            rows[row] = new(default, [At(0), At(1), At(2), At(3)]);
             return true;
         }
 
@@ -944,36 +869,21 @@ namespace ShaderRipper.Emit
         /// member would make that constructor five arguments wide and fxc rejects
         /// it (X3014).
         /// </summary>
-        private static string LaneRef(List<Member> members, Dictionary<(int row, int col), string> lanes,
-                                      Dictionary<int, string> rows, int reg, int row, int col)
+        private static CbPath LaneRef(List<Member> members, Dictionary<(int row, int col), CbPath> lanes,
+                                      Dictionary<int, RowValue> rows, int reg, int row, int col)
         {
-            string lane = "xyzw"[col].ToString();
-
-            if (lanes.TryGetValue((row, col), out var raw) && !string.IsNullOrEmpty(raw))
+            var fallback = new CbPath($"_cb{reg}_row{row}_{"xyzw"[col]}");
+            if (lanes.TryGetValue((row, col), out var path) && path.Name != null)
             {
-                if (LaneMatrix.IsMatch(raw)) return raw;          // M[i].x -- already scalar
-                var lm = LaneMember.Match(raw);
-                if (!lm.Success) return Identifier.IsMatch(raw) ? raw : $"_cb{reg}_row{row}_{lane}";
-
-                string bas = lm.Groups[1].Value;
-                string comp = lm.Groups[2].Value;
-                var mem = members.FirstOrDefault(x => x.Name == bas && x.Row == row);
-                if (mem == null)
-                    // The base name was never declared for this row -- only the lane
-                    // the declaration manager actually emitted exists, so reading
-                    // through the base would name an undefined identifier (X3004).
-                    return $"_cb{reg}_row{row}_{lane}";
-                if (TypeComps(mem.Type) == 1) return bas;                // scalar
-                return $"{bas}.{comp}";
+                if (path.Plain || path is { Column: not null, Lane: not null }) return path;
+                if (path.Lane == null) return fallback;
+                var member = members.FirstOrDefault(x => x.Name == path.Name && x.Row == row);
+                if (member == null) return fallback;
+                return TypeComps(member.Type) == 1 ? path.Base : path;
             }
-
-            // The lane itself has no name, but the row may: read it through the row.
-            // A whole-row member is a float4 (or vector), so the lane is a swizzle.
-            if (rows.TryGetValue(row, out var rowName) &&
-                !LaneMember.IsMatch(rowName) && !LaneMatrix.IsMatch(rowName))
-                return $"{rowName}.{lane}";
-
-            return $"_cb{reg}_row{row}_{lane}";
+            if (rows.TryGetValue(row, out var value) && value.Member is { Name: not null, Lane: null })
+                return value.Member with { Lane = "xyzw"[col] };
+            return fallback;
         }
 
         private static int TypeComps(string type) => type switch
@@ -1068,7 +978,7 @@ namespace ShaderRipper.Emit
         private static bool Occupies(List<Member> members, int row) =>
             row >= 0 && members.Any(m => row >= m.Row && row < m.Row + m.Rows);
 
-        private static void AddPositional(List<Member> members, Dictionary<int, string> rows,
+        private static void AddPositional(List<Member> members, Dictionary<int, RowValue> rows,
                                           int reg, int row, int col, int width, int mask = 0xF,
                                           bool claim = true)
         {
@@ -1102,13 +1012,13 @@ namespace ShaderRipper.Emit
             // rejects (X3018, "invalid subscript").  Wrapping it in a constructor
             // with zeros for the lanes the program never reads keeps every
             // `row.xyzw` legal and still correct -- nothing reads those lanes.
-            if (col == 0 && width == 4) { rows[row] = positional; return; }
-            var parts = new string[4];
+            if (col == 0 && width == 4) { rows[row] = new(new(positional)); return; }
+            var parts = new CbPath[4];
             for (int i = 0; i < 4; i++)
                 parts[i] = i >= col && i < col + width
-                    ? $"{positional}.{"xyzw"[i - col]}"
-                    : "0.0f";
-            rows[row] = $"float4({string.Join(", ", parts)})";
+                    ? new(positional, Lane: "xyzw"[i - col])
+                    : default;
+            rows[row] = new(default, parts);
         }
 
         private static int LowestLane(int mask)
@@ -1130,7 +1040,7 @@ namespace ShaderRipper.Emit
         /// later <c>float</c> makes the row's constructor ambiguous, so a lane keeps
         /// exactly its one component.
         /// </summary>
-        private static void AddLaneSlot(List<Member> members, Dictionary<int, string> rows,
+        private static void AddLaneSlot(List<Member> members, Dictionary<int, RowValue> rows,
                                         int reg, int row, int lane)
         {
             string name = $"_cb{reg}_row{row}_{"xyzw"[lane]}";
@@ -1142,7 +1052,7 @@ namespace ShaderRipper.Emit
         /// wrapper can rebuild one buffer from two stages' copies of it.
         /// </summary>
         public static List<string> DeclareLines(int reg, int extent, Dictionary<int, string> names) =>
-            DeclareMembers(reg, extent, names, null).members.Select(Line).ToList();
+            DeclareMembers(reg, extent, names.ToDictionary(x => x.Key, x => CbPath.Parse(x.Value)), null).members.Select(Line).ToList();
 
         /// <summary>One member, with the <c>packoffset</c> that pins it where it belongs.</summary>
         public static string Line(Member m)

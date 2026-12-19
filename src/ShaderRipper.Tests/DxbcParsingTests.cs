@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using ShaderRipper.Ast;
 using ShaderRipper.Emit;
+using ShaderRipper.Resolve;
 
 namespace ShaderRipper.Tests;
 
@@ -53,6 +54,51 @@ public class DxbcParsingTests
             int mirror = hlsl.IndexOf($"i0.{lane} = asint(r0.{lane});", System.StringComparison.Ordinal);
             Assert.That(mirror, Is.GreaterThan(write));
         }
+    }
+
+    [Test]
+    public void BufferPathsKeepArrayElementColumnAndComponentDistinct()
+    {
+        Assert.That(CbPath.Parse("( X[ 7 ] /* column 1 */ ._m01_m11_m21_m31 )"),
+            Is.EqualTo(new CbPath("X", Element: 7, Column: 1)));
+        Assert.That(CbPath.Parse("X[7][1]"), Is.EqualTo(new CbPath("X", Element: 7, Column: 1)));
+        Assert.That(CbPath.Parse("X[2].z"), Is.EqualTo(new CbPath("X", Column: 2, Lane: 'z')));
+    }
+
+    [TestCase("(X._m01_m12)")]
+    [TestCase("(X._m01_m21)")]
+    [TestCase("(X._m04_m14)")]
+    [TestCase("X[2 + 1]")]
+    [TestCase("X[1].xx")]
+    [TestCase("X[1]@")]
+    [TestCase("X[1] trailing")]
+    [TestCase("X[999999999999999999]")]
+    public void InvalidBufferReferencesCannotBind(string raw)
+    {
+        Assert.That(CbPath.Parse(raw).Name, Is.Null);
+    }
+
+    [Test]
+    public void StandaloneAliasesRenameMembersInsideConstructorsWithoutRenamingSwizzles()
+    {
+        var m = Module.Read("""
+            ps_5_0
+            dcl_constantbuffer CB0[1], immediateIndexed
+            dcl_constantbuffer CB1[1], immediateIndexed
+            dcl_output o0.xyzw
+            add o0, cb0[0].xyzw, cb1[0].xyzw
+            ret
+            """);
+        var cb = CbResolver.Resolve(m, [], null);
+        for (int i = 0; i < 2; i++)
+        {
+            cb.CompExpr[(i, 0, 0)] = "x.x";
+            cb.CompExpr[(i, 0, 1)] = "x.y";
+            cb.CompExpr[(i, 0, 2)] = "_Extra";
+        }
+        var layout = CbLayout.Build(m, cb, standalone: true);
+        Assert.That(layout.Row(1, 0), Does.Contain("x_cb1.x, x_cb1.y, _Extra_cb1"));
+        Assert.That(layout.Slice(1, 0, "xy"), Is.EqualTo("x_cb1.xy"));
     }
 
     [Test]

@@ -1069,14 +1069,11 @@ namespace ShaderRipper.Resolve
         private static bool SameMember(string a, string b)
         {
             if (a == b) return true;
-            string Base(string s)
-            {
-                int i = s.IndexOf('[');
-                return i > 0 ? s.Substring(0, i) : s;
-            }
-            if (Base(a) != Base(b)) return false;
-            return a == Base(a) && b == Base(b) + "[0]"
-                || b == Base(b) && a == Base(a) + "[0]";
+            var left = CbPath.Parse(a);
+            var right = CbPath.Parse(b);
+            return left.Name != null && left.Base == right.Base &&
+                   left.Lane == null && right.Lane == null &&
+                   left.Column.GetValueOrDefault() == 0 && right.Column.GetValueOrDefault() == 0;
         }
 
         /// <summary>
@@ -1449,7 +1446,7 @@ namespace ShaderRipper.Resolve
                     // and the compiled program samples them.  Requiring the name to be
                     // declared dropped exactly those.
                     if (string.IsNullOrEmpty(nm)) continue;
-                    if (!System.Text.RegularExpressions.Regex.IsMatch(nm, @"^[A-Za-z_][A-Za-z0-9_]*$"))
+                    if (!CbPath.IsIdentifier(nm))
                         continue;
                     TexName[reg] = nm;
                     named.Add($"t{reg}={nm}");
@@ -1465,7 +1462,7 @@ namespace ShaderRipper.Resolve
             if (texParams != null)
                 foreach (var (name, register, _) in texParams)
                     if (regs.Contains(register) && !string.IsNullOrEmpty(name) &&
-                        System.Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z_][A-Za-z0-9_]*$") &&
+                        CbPath.IsIdentifier(name) &&
                         !TexName.ContainsValue(name))
                         TexName.TryAdd(register, name);
 

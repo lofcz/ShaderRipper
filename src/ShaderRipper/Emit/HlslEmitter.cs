@@ -1695,19 +1695,9 @@ namespace ShaderRipper.Emit
         {
             if (o == null || o.Kind != RegKind.Cb || o.Row < 0) return false;
             if (_lay.IsArray(o.Index)) return false;         // raw `cbN[i]`, not named
-            string name = _lay.Row(o.Index, o.Row);
-            if (string.IsNullOrEmpty(name)) return false;
-
-            // The row reference may carry a swizzle (`unity_ObjectToWorld[1].xyzw`)
-            // and may arrive as a lane constructor (`float4(_cb0_row2, ...)`); only the
-            // plain `name[k]` form is a matrix row.
-            int dot = name.IndexOf('.');
-            if (dot > 0) name = name[..dot];
-            if (!name.EndsWith("]", StringComparison.Ordinal)) return false;
-            int br = name.LastIndexOf('[');
-            if (br <= 0) return false;
-            if (!int.TryParse(name[(br + 1)..^1], out int index)) return false;
-            if (index < 0 || index > 3) return false;
+            var path = _lay.RowPath(o.Index, o.Row);
+            if (path is not { Column: int index, Lane: null, Element: null } || index is < 0 or > 3)
+                return false;
 
             // The row's OWN swizzle, read at the destination's lane letters: absent or
             // `.xyzw` is the whole row, anything else is the projection the product
@@ -1738,7 +1728,7 @@ namespace ShaderRipper.Emit
             if (mask == "xyzw") mask = "";
 
             into.Row = index;
-            into.Matrix = name[..br];
+            into.Matrix = path.Name;
             into.Mask = mask;
             return true;
         }
