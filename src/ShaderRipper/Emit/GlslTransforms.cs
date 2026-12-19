@@ -15,6 +15,7 @@ internal static class GlslTransforms
                               ISet<G.StatementContext> blocked, IEnumerable<string> matrixNames = null)
     {
         var sensitive = new HashSet<string>();
+        var vectors = new Dictionary<string, int>();
         var scratch = new Dictionary<string, int>();
         var names = new Dictionary<string, string>();
         bool collision = false;
@@ -42,6 +43,9 @@ internal static class GlslTransforms
                 foreach (var v in d.declaratorList().declarator())
                 {
                     string id = v.IDENT().GetText();
+                    if (d.fullySpecifiedType().typeSpecifier().Start.Type is G.VEC3 or G.VEC4 &&
+                        v.LBRACK().Length == 0 && d.fullySpecifiedType().typeSpecifier().LBRACK() == null)
+                        vectors[id] = d.fullySpecifiedType().typeSpecifier().Start.Type;
                     if (Strict(d.fullySpecifiedType())) sensitive.Add(id);
                     // Unqualified globals in main are per-invocation scratch, never shader outputs.
                     else if (main && d.fullySpecifiedType().typeQualifier().All(q => q.precisionQualifier() != null))
@@ -63,10 +67,12 @@ internal static class GlslTransforms
             F.Index i when !LocalArrayOrVector(i) => Index(Read(i.Receiver), Read(i.Subscript)),
             F.Literal l when l.Token.Type is G.INTCONSTANT or G.FLOATCONSTANT => new Number(l.Token.Text),
             F.Unary { Op: G.DASH, Operand: F.Literal l } => new Number("-" + l.Token.Text),
+            F.Unary { Op: G.DASH } u when Read(u.Operand) is Ref r => new Negate(r),
             F.Call c => Call(c.Name, c.Args.Select(Read).ToArray()),
             F.Binary b when Read(b.Left) is Expr l && Read(b.Right) is Expr r => b.Op switch
             {
                 G.PLUS => new Sum(l, r),
+                G.DASH when r is Ref => new Sum(l, new Negate(r)),
                 G.STAR => new Product(l, r),
                 _ => null
             },
@@ -89,6 +95,15 @@ internal static class GlslTransforms
         foreach (var local in scratch) ir.LocalDeclarations.Add(local.Key, local.Value);
         MatrixChain.Apply(ir, true);
         TransformTexChain.Apply(ir);
+        bool Vector(int index, Ref value)
+        {
+            string id = names[value.Name];
+            var binding = GlslBindings.Lookup(nodes[index], id);
+            int kind = binding == null ? vectors.GetValueOrDefault(id) :
+                binding.IsArray ? 0 : binding.Type.typeSpecifier().Start.Type;
+            return kind == G.VEC4 || kind == G.VEC3 && !value.Lanes.Contains('w');
+        }
+        if (!names.ContainsKey("cross")) GlslCross.Apply(ir, Vector);
         return new Result(ir.Changes.ToDictionary(kv => nodes[kv.Key], kv => kv.Value),
                           ir.UsedClipPos, ir.UsedTransformTex);
     }

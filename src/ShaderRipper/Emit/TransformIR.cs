@@ -15,6 +15,7 @@ internal static class TransformIR
     internal sealed record Column(string Matrix, int Index, string Lanes = "") : Expr;
     internal sealed record Number(string Text) : Expr;
     internal sealed record Sum(Expr Left, Expr Right) : Expr;
+    internal sealed record Negate(Expr Value) : Expr;
     internal sealed record Product(Expr Left, Expr Right) : Expr;
     internal sealed record Dot(Expr Left, Expr Right) : Expr;
     internal sealed record Splat(int Width, Expr Value) : Expr;
