@@ -8,6 +8,36 @@ namespace ShaderRipper.Tests;
 public class GlslLightingTests
 {
     [Test]
+    public void FragmentPreservesUnusedVertexOutputsAndRegisterOrder()
+    {
+        var result = GlslTranslator.Translate("""
+            #ifdef VERTEX
+            out vec4 vs_COLOR0;
+            out vec4 vs_COLOR1;
+            out vec2 vs_TEXCOORD0;
+            void main()
+            {
+                gl_Position = vec4(0.0);
+                vs_COLOR0 = vec4(0.0);
+                vs_COLOR1 = vec4(1.0);
+                vs_TEXCOORD0 = vec2(0.0);
+            }
+            #endif
+            #ifdef FRAGMENT
+            in vec2 vs_TEXCOORD0;
+            in vec4 vs_COLOR0;
+            out vec4 SV_Target0;
+            void main() { SV_Target0 = vs_COLOR0 * vs_TEXCOORD0.x; }
+            #endif
+            """);
+
+        Assert.That(result.ParseErrors, Is.Zero);
+        string fields(string name) => Regex.Match(result.Hlsl, @"struct " + name + @"\s*\{([^}]+)\}").Groups[1].Value;
+        Assert.That(fields("vs_in"), Does.Contain("COLOR1"));
+        Assert.That(fields("vs_in"), Is.EqualTo(fields("vs_out")));
+    }
+
+    [Test]
     public void MatrixArrayKeepsTheMatrixAndColumnIndices()
     {
         var result = GlslTranslator.Translate("""

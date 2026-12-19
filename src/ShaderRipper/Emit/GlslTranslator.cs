@@ -392,11 +392,14 @@ namespace ShaderRipper.Emit
             bool usesClipPos = false;
             var synthNeeded = new SortedSet<string>(StringComparer.Ordinal);
 
+            GlslTranslator vertexStage = null;
             foreach (var (stage, text) in Branches(glsl))
             {
                 if (text == null) continue;
                 bool vertex = stage == "VERTEX";
                 var t = new GlslTranslator(text, vertex, props, materialUnion);
+                if (!vertex && vertexStage != null)
+                    t._varyingOut.AddRange(vertexStage._varyingOut);
                 t.Read();
                 r.ParseErrors += t._r.ParseErrors;
                 if (t._r.ParseErrors > 0) continue;
@@ -404,6 +407,7 @@ namespace ShaderRipper.Emit
                 r.Missing.AddRange(t._r.Missing);
 
                 var (g, fn) = t.Split();
+                if (vertex) vertexStage = t;
                 synthNeeded.UnionWith(t._synthHelpers);
                 // `_engineNames` is filled while the body is emitted, so it is read
                 // after Split() -- reading it before would always see an empty list
@@ -1312,8 +1316,13 @@ namespace ShaderRipper.Emit
                     // the vertex's COLOR0 the moment a name said COLOR, and the
                     // interpolator link would break between the stages.
                     fields.Add("    float4 pos : SV_POSITION;");
-                    for (int i = 0; i < _varyingIn.Count; i++)
-                        fields.Add($"    {_varyingIn[i].type} {_varyingIn[i].name} : {_varyingIn[i].semantic};");
+                    // HLSLcc drops unread inputs. D3D links packed registers, so even
+                    // a skipped field can shift every texture coordinate after it.
+                    var signature = _varyingIn.All(input =>
+                        _varyingOut.Any(output => input.name == output.name && input.type == output.type))
+                        ? _varyingOut : _varyingIn;
+                    foreach (var field in signature)
+                        fields.Add($"    {field.type} {field.name} : {field.semantic};");
                 }
                 if (fields.Count > 0)
                 {
