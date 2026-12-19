@@ -10,8 +10,13 @@ internal static class GlslFlow
 {
     internal readonly record struct Ref(string Name, string Lanes = "")
     {
+        private static char Component(char c) => c switch
+        {
+            'r' or 's' => 'x', 'g' or 't' => 'y', 'b' or 'p' => 'z', 'a' or 'q' => 'w', _ => c
+        };
         public bool Overlaps(Ref other) => Name == other.Name &&
-            (Lanes.Length == 0 || other.Lanes.Length == 0 || Lanes.Any(other.Lanes.Contains));
+            (Lanes.Length == 0 || other.Lanes.Length == 0 ||
+             Lanes.Any(a => other.Lanes.Any(b => Component(a) == Component(b))));
     }
 
     internal abstract record Expr(ParserRuleContext Node)
@@ -88,6 +93,7 @@ internal static class GlslFlow
     /// <summary>A null entry is a flow barrier, including branches and unknown writes.</summary>
     internal sealed class Block(G.CompoundStatementContext context)
     {
+        public G.CompoundStatementContext Context { get; } = context;
         public Assignment[] Statements { get; } = context.statement().Select(Assign).ToArray();
 
         public bool Unchanged(Ref value, int a, int b)
@@ -95,6 +101,31 @@ internal static class GlslFlow
             for (int i = Math.Min(a, b) + 1; i < Math.Max(a, b); ++i)
                 if (Statements[i] is not { } write || write.Target.Overlaps(value)) return false;
             return true;
+        }
+
+        // Include conditional and compound writes when proving that a value
+        // survives to a stage boundary. An indexed destination may alias any lane.
+        public bool MayWrite(Ref value, int start, int end)
+        {
+            for (int i = start; i < end; i++)
+                if (Statements[i] is { } assignment
+                        ? assignment.Target.Overlaps(value) || Writes(assignment.Value.Node, value)
+                        : Writes(Context.statement(i), value)) return true;
+            return false;
+        }
+
+        private static bool Writes(ParserRuleContext node, Ref value)
+        {
+            if (node is G.DeclaratorContext d && d.IDENT().GetText() == value.Name) return true;
+            if (node is G.AssignmentExpressionContext and not G.CondExprContext or G.PostfixIncExprContext
+                or G.PrefixIncExprContext)
+            {
+                var target = (ParserRuleContext)node.GetChild(node is G.PrefixIncExprContext ? 1 : 0);
+                if (Read(target).Reference is not Ref lhs || lhs.Overlaps(value)) return true;
+            }
+            for (int i = 0; i < node.ChildCount; i++)
+                if (node.GetChild(i) is ParserRuleContext child && Writes(child, value)) return true;
+            return false;
         }
     }
 }
