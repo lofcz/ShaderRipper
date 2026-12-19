@@ -25,6 +25,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ShaderRipper.Tests" />
     <!-- Same rule as the example: the host already has these types loaded, so the
          library must NOT be copied next to the plugin or IShaderRipperPlugin would
          mean two different things and registration would be silently ignored. -->

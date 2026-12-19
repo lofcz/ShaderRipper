@@ -23,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\ShaderRipper.Plugin.SpirV\ShaderRipper.Plugin.SpirV.csproj" />
     <ProjectReference Include="..\ShaderRipper\ShaderRipper.csproj" />
     <ProjectReference Include="..\ShaderRipper.Plugin.Compute\ShaderRipper.Plugin.Compute.csproj" />
     <ProjectReference Include="..\ShaderRipper.Plugin.AutomatedTesting\ShaderRipper.Plugin.AutomatedTesting.csproj" />

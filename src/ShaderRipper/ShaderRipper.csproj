@@ -45,6 +45,7 @@
     <InternalsVisibleTo Include="AssetRipperPatcher" />
     <!-- The desktop front end reads the same log and progress counter the console
          uses; it is not part of the solution and is not shipped here. -->
+    <InternalsVisibleTo Include="ShaderRipper.Plugin.SpirV" />
     <InternalsVisibleTo Include="ShaderRipper.Gui" />
     <InternalsVisibleTo Include="ShaderRipper.Plugin.Compute" />
     <InternalsVisibleTo Include="ShaderRipper.Plugin.AutomatedTesting" />
