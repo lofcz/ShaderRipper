@@ -61,10 +61,7 @@ namespace ShaderRipper.Emit
             public List<string> Bodies = new();
             /// <summary>
             /// Keywords each body was compiled with, index-aligned with
-            /// <see cref="Bodies"/>.  The guard strings carry the same information,
-            /// but a compressed chain has to reason about which variants a subset of
-            /// branches covers, and that is a set operation rather than a string one.
-            /// Empty when the producer does not supply it, which turns compression off.
+            /// <see cref="Bodies"/>. Compression preserves the original guard order.
             /// </summary>
             public List<HashSet<string>> Keywords = new();
         }
@@ -560,29 +557,21 @@ namespace ShaderRipper.Emit
                 if (original.Bodies.Count == 0) continue;
                 var chain = new VariantChain
                 {
-                    Guards = [..original.Guards],
-                    Keywords = [..original.Keywords],
+                    Guards = original.Guards,
                     Bodies = original.Bodies.Select(body => programs[body ?? ""].Body).ToList()
                 };
 
-                // A chain with many branches repeats every shared declaration and
-                // function once per branch.  Folding those into one guarded cascade
-                // keeps the file readable without changing what any variant compiles
-                // to; the shrinker declines (and the chain is emitted as-is) whenever
-                // it cannot prove the rewrite equivalent.
-                bool shrunk = VariantShrink.Apply(chain);
-                if (Environment.GetEnvironmentVariable("SHADERRIP_SHRINKDBG") == "1")
-                    Console.Error.WriteLine($"chain: bodies={chain.Bodies.Count} shrunk={shrunk}");
-
-                if (!shrunk && WriteCompactedVariantChain(sb, chain, synth)) continue;
+                if (VariantShrink.Compact(chain, synth) is { } compact)
+                {
+                    foreach (string line in compact.Replace("\r\n", "\n").Split('\n')) AppendBodyLine(sb, line);
+                    continue;
+                }
 
                 var bodyLines = chain.Bodies
                     .Select(b => (b ?? "").Replace("\r\n", "\n").Split('\n'))
                     .ToList();
 
-                // One body with no guard is unconditional -- either the chain had a
-                // single variant to begin with or the shrinker collapsed it -- so the
-                // `#if 1` / `#else` wrapper would only repeat it.
+                // One body with no guard is unconditional.
                 if (bodyLines.Count == 1 && (chain.Guards.Count == 0 || chain.Guards[0].Length == 0))
                 {
                     if (synth != null)
@@ -622,140 +611,6 @@ namespace ShaderRipper.Emit
                 }
                 sb.Append("            #endif\n");
             }
-        }
-
-        private static bool WriteCompactedVariantChain(StringBuilder destination, VariantChain chain, string synth)
-        {
-            if (chain.Bodies.Count < 4) return false;
-
-            var wholeBodies = new StringBuilder();
-            bool hasWholeBodies = WriteSharedVariantBodies(wholeBodies, chain, synth);
-            if (synth == null)
-            {
-                var stages = new StringBuilder();
-                if (WriteSharedVariantStages(stages, chain)
-                    && (!hasWholeBodies || stages.Length < wholeBodies.Length))
-                {
-                    destination.Append(stages);
-                    return true;
-                }
-            }
-
-            if (hasWholeBodies) destination.Append(wholeBodies);
-            return hasWholeBodies;
-        }
-
-        private static bool WriteSharedVariantBodies(StringBuilder sb, VariantChain chain, string synth)
-        {
-            var indices = new Dictionary<string, int>(StringComparer.Ordinal);
-            var bodies = new List<string>();
-            var branches = new int[chain.Bodies.Count];
-            for (int i = 0; i < branches.Length; i++)
-            {
-                string body = chain.Bodies[i] ?? "";
-                if (!indices.TryGetValue(body, out int index))
-                {
-                    index = bodies.Count;
-                    indices[body] = index;
-                    bodies.Add(body);
-                }
-                branches[i] = index;
-            }
-            if (bodies.Count == branches.Length) return false;
-
-            // Keep the original guard order and fallback while emitting each body once.
-            const string selection = "_SHADERRIPPER_VARIANT_BODY";
-            for (int i = 0; i < branches.Length; i++)
-            {
-                string guard = i < chain.Guards.Count && chain.Guards[i].Length > 0 ? chain.Guards[i] : "1";
-                sb.Append(i == 0 ? "            #if " : "            #elif ").Append(guard).Append('\n');
-                sb.Append("            #define ").Append(selection).Append(' ').Append(branches[i]).Append('\n');
-            }
-            sb.Append("            #else\n            #define ").Append(selection).Append(" 0\n            #endif\n");
-            for (int i = 0; i < bodies.Count; i++)
-            {
-                sb.Append(i == 0 ? "            #if " : "            #elif ").Append(selection).Append(" == ").Append(i).Append('\n');
-                if (synth != null)
-                    foreach (var line in synth.Replace("\r\n", "\n").Split('\n')) AppendBodyLine(sb, line);
-                foreach (var line in bodies[i].Replace("\r\n", "\n").Split('\n')) AppendBodyLine(sb, line);
-            }
-            sb.Append("            #endif\n            #undef ").Append(selection).Append('\n');
-            return true;
-        }
-
-        private static bool WriteSharedVariantStages(StringBuilder sb, VariantChain chain)
-        {
-            var sections = new List<string[]>();
-            var sectionsByBody = new Dictionary<string, string[]>(StringComparer.Ordinal);
-            foreach (string body in chain.Bodies)
-            {
-                if (string.IsNullOrEmpty(body)) return false;
-                if (sectionsByBody.TryGetValue(body, out var existing))
-                {
-                    sections.Add(existing);
-                    continue;
-                }
-
-                var doc = HlslTree.Parse(body);
-                // Conditional directives can span and change the meaning of a section boundary.
-                if (doc.Errors != 0 || doc.Nodes<HlslParser.PpLineContext>().Any(pp => HlslTree.Include(pp.GetText()) == null))
-                    return false;
-                var entries = doc.Nodes<HlslParser.FunctionDefinitionContext>()
-                    .Where(fn => fn.compoundStatement() != null && fn.IDENT().GetText() is "vert" or "frag").ToArray();
-                if (entries.Length != 2 || entries[0].IDENT().GetText() != "vert" || entries[1].IDENT().GetText() != "frag")
-                    return false;
-                int vertex = entries[0].Start.StartIndex;
-                int fragment = entries[1].Start.StartIndex;
-                string[] parts = [
-                    body[..vertex].TrimEnd(),
-                    body[vertex..fragment].TrimEnd(),
-                    body[fragment..].TrimEnd()
-                ];
-                sections.Add(parts);
-                sectionsByBody.Add(body, parts);
-            }
-
-            // Choose the branch once. The same index controls each section, so
-            // the selected declarations and functions retain their exact order.
-            const string selection = "_SHADERRIPPER_VARIANT_INDEX";
-            var output = new StringBuilder();
-            for (int i = 0; i < sections.Count; i++)
-            {
-                string guard = i < chain.Guards.Count && chain.Guards[i].Length > 0 ? chain.Guards[i] : "1";
-                output.Append(i == 0 ? "            #if " : "            #elif ").Append(guard).Append('\n');
-                output.Append("            #define ").Append(selection).Append(' ').Append(i).Append('\n');
-            }
-            output.Append("            #else\n            #define ").Append(selection).Append(" 0\n            #endif\n");
-
-            for (int section = 0; section < 3; section++)
-            {
-                var groups = sections.Select((parts, index) => (Text: parts[section], Index: index))
-                    .GroupBy(part => part.Text, StringComparer.Ordinal).ToArray();
-                // Largest group last makes its guard a simple #else.
-                groups = groups.OrderBy(group => group.Count()).ToArray();
-                for (int i = 0; i < groups.Length; i++)
-                {
-                    if (groups.Length > 1)
-                    {
-                        if (i == groups.Length - 1) output.Append("            #else\n");
-                        else
-                        {
-                            output.Append(i == 0 ? "            #if " : "            #elif ");
-                            output.AppendJoin(" || ", groups[i].Select(part => $"{selection} == {part.Index}"));
-                            output.Append('\n');
-                        }
-                    }
-                    foreach (string line in groups[i].Key.Split('\n')) AppendBodyLine(output, line);
-                }
-                if (groups.Length > 1) output.Append("            #endif\n");
-            }
-            output.Append("            #undef ").Append(selection).Append('\n');
-
-            // Keep the normal writer when the extra guards would increase the source.
-            if (output.Length >= chain.Bodies.Sum(body => (long)body.Length + body.Count(c => c == '\n') * 12L))
-                return false;
-            sb.Append(output);
-            return true;
         }
 
         /// <summary>
