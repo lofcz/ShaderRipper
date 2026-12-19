@@ -563,70 +563,46 @@ namespace ShaderRipper.Data
             return -1;
         }
 
-    /// <summary>Disassemble one DXBC/DXIL container; null on failure.
-    /// On Windows SM4/5 DXBC goes to d3dcompiler first; when that is unavailable or
-    /// fails (including on Linux) it falls back to the managed DXDecompiler, and
-    /// DXIL only has dxcompiler.</summary>
-    public static string Disassemble(byte[] container)
-    {
-        bool forceManaged = Environment.GetEnvironmentVariable("SHADERRIP_FORCE_MANAGED") == "1";
-        string s = null;
-        if (!forceManaged && OperatingSystem.IsWindows())
+        /// <summary>Keep native assembly where available and bind its operands to
+        /// the same binary data as managed disassembly. DXIL has no SM4/5 tokens.</summary>
+        public static DxbcDisassembly Disassemble(byte[] container)
         {
-            NativeLibLoader.EnsureD3DCompiler();
-            s = DisassembleWith(container, D3DDisassemble);
-        }
-        if (s == null && !HasDxilChunk(container))
-            s = ManagedDisassemble(container);
-        if (s == null)
-            s = DxcDisassemble(container);
-        return s;
-    }
-
-    // DXDecompiler mutates shared lookup tables during disassembly. Limit the
-    // critical section to that library and leave native translation parallel.
-    private static readonly object ManagedDisassemblyGate = new();
-
-    /// <summary>Managed DXDecompiler disassembly of a DXBC container; null on
-    /// failure.  Output matches d3dcompiler's style closely enough to diff.</summary>
-    internal static string ManagedDisassemble(byte[] container)
-    {
-        try
-        {
-            string text;
-            lock (ManagedDisassemblyGate)
-                text = new DXDecompiler.BytecodeContainer(container).ToString();
-            string s = NormalizeLiterals(text);
-            return string.IsNullOrEmpty(s) ? null : s;
-        }
-        catch (Exception e)
-        {
-            Console.Error.WriteLine("[dxbc] DXDecompiler: " + e.Message);
-            return null;
-        }
-    }
-
-    private static readonly System.Text.RegularExpressions.Regex LiteralGroup =
-        new(@"l\(([^()]*)\)");
-    private static readonly System.Text.RegularExpressions.Regex NumberToken =
-        new(@"(?<![\w.])-?\d+(\.\d+)?([eE][+-]?\d+)?(?![\w.])");
-
-    private static string NormalizeLiterals(string asm)
-    {
-        if (string.IsNullOrEmpty(asm) || !asm.Contains("l(")) return asm;
-        return LiteralGroup.Replace(asm, m =>
-            "l(" + NumberToken.Replace(m.Groups[1].Value, t =>
+            string native = null;
+            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("SHADERRIP_FORCE_MANAGED") != "1")
             {
-                if (!float.TryParse(t.Value, System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float v))
-                    return t.Value;
-                if (v == 0) return "0.000000";
-                double a = Math.Abs(v);
-                if (a >= 1e7f || a < 1e-6f)
-                    return v.ToString("0.000000e+000", System.Globalization.CultureInfo.InvariantCulture);
-                return v.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture);
-            }) + ")");
-    }
+                NativeLibLoader.EnsureD3DCompiler();
+                native = DisassembleWith(container, D3DDisassemble);
+            }
+            if (!HasDxilChunk(container))
+            {
+                var result = ManagedDisassemble(container, native);
+                if (result != null) return result;
+            }
+            string text = native ?? DxcDisassemble(container);
+            return string.IsNullOrEmpty(text) ? null : new DxbcDisassembly(text);
+        }
+
+        // DXDecompiler mutates shared lookup tables. Only hold the lock while
+        // using that library. ANTLR and the rest of translation run in parallel.
+        private static readonly object ManagedDisassemblyGate = new();
+
+        internal static DxbcDisassembly ManagedDisassemble(byte[] container, string native = null)
+        {
+            try
+            {
+                lock (ManagedDisassemblyGate)
+                {
+                    var bytecode = new DXDecompiler.BytecodeContainer(container);
+                    string text = native ?? bytecode.ToString();
+                    return string.IsNullOrEmpty(text) ? null : new DxbcDisassembly(text, bytecode);
+                }
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("[dxbc] DXDecompiler: " + e.Message);
+                return null;
+            }
+        }
 
     [DllImport("d3dcompiler_47", CharSet = CharSet.Ansi, ExactSpelling = true)]
     private static extern int D3DDisassemble(

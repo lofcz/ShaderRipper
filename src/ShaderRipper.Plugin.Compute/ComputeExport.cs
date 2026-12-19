@@ -188,12 +188,12 @@ namespace ShaderRipper.Plugin.Compute
             // Every failure here is silent; the caller counts what came back.
             foreach (var program in kernel.Programs)
             {
-                string asm = BlobTool.Disassemble(program.Code);
-                if (asm == null) continue;
+                var disassembly = BlobTool.Disassemble(program.Code);
+                if (disassembly == null) continue;
 
                 try
                 {
-                    var module = Module.Read(asm);
+                    var module = Module.Read(disassembly);
                     // Not a compute container: a kernel's code is cs_*, and treating
                     // anything else as one would emit a fragment body under a numthreads
                     // attribute.
@@ -214,7 +214,7 @@ namespace ShaderRipper.Plugin.Compute
                         ThreadGroup = module.ThreadGroup.Length == 3 ? module.ThreadGroup
                                                                      : kernel.ThreadGroupSize,
                         Hlsl = hlsl,
-                        Asm = asm,
+                        Asm = disassembly.Text,
                         Code = program.Code,
                         Profile = r.Profile,
                         Reflection = KernelReflection(r, program.ConstantBuffers),

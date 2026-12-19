@@ -2735,6 +2735,8 @@ namespace ShaderRipper.Emit
         /// <summary>A float literal as HLSL wants it: `1.0f`, never `1f`.</summary>
         private static string Number(float f)
         {
+            if (!float.IsFinite(f) || float.IsSubnormal(f) || BitConverter.SingleToUInt32Bits(f) == 0x80000000u)
+                return $"asfloat(0x{BitConverter.SingleToUInt32Bits(f):X8}u)";
             string s = f.ToString("R", CultureInfo.InvariantCulture);
             if (!s.Contains('.') && !s.Contains('e') && !s.Contains('E')) s += ".0";
             return s + "f";

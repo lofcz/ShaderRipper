@@ -194,14 +194,18 @@ namespace ShaderRipper.Ast
 
         public static readonly Module Empty = new();
 
-        public static Module Read(string asm)
+        public static Module Read(string asm) => Read(new Data.DxbcDisassembly(asm));
+
+        public static Module Read(Data.DxbcDisassembly disassembly)
         {
+            string asm = disassembly.Text;
             var m = new Module { Source = asm ?? "" };
             if (string.IsNullOrWhiteSpace(asm)) return m;
 
             var root = Parse(m);
             if (root == null) return m;
 
+            int bound = 0;
             foreach (var line in root.line())
             {
                 var content = line.content();
@@ -219,9 +223,12 @@ namespace ShaderRipper.Ast
                 if (decl != null) { m.ReadDecl(decl); continue; }
 
                 var ins = content.instruction();
-                if (ins != null) m.ReadInstruction(ins);
+                if (ins != null) m.ReadInstruction(ins, disassembly, ref bound);
             }
 
+            if (disassembly.InstructionCount is int count &&
+                (count != m.Code.Count || bound != disassembly.Immediates.Count))
+                throw new InvalidOperationException("DXBC instructions do not match the shader token stream.");
             SignatureReader.Read(root.line(), m);
             return m;
         }
@@ -431,7 +438,8 @@ namespace ShaderRipper.Ast
 
         // ---------------------------------------------------------- instructions
 
-        private void ReadInstruction(DxbcAsmParser.InstructionContext ctx)
+        private void ReadInstruction(DxbcAsmParser.InstructionContext ctx, Data.DxbcDisassembly source,
+                                     ref int bound)
         {
             var header = ctx.opcodeHeader();
             if (header == null) return;
@@ -443,7 +451,23 @@ namespace ShaderRipper.Ast
 
             var list = ctx.operandList();
             if (list != null)
-                foreach (var op in list.operand()) ins.Args.Add(OperandOf(op));
+            {
+                foreach (var op in list.operand())
+                {
+                    uint[] words = null;
+                    if (source.Immediates != null)
+                    {
+                        var literal = op.operandAtom()?.literal();
+                        bool immediate = source.Immediates.TryGetValue((Code.Count, ins.Args.Count), out words);
+                        if (immediate != (literal != null && literal.DOUBLE_LIT() == null) ||
+                            immediate && words.Length != literal.number().Length)
+                            throw new InvalidOperationException(
+                                $"DXBC operand mismatch at instruction {Code.Count}, argument {ins.Args.Count}.");
+                        if (immediate) ++bound;
+                    }
+                    ins.Args.Add(OperandOf(op, words));
+                }
+            }
 
             Code.Add(ins);
         }
@@ -476,7 +500,7 @@ namespace ShaderRipper.Ast
             return symbol;
         }
 
-        internal static Operand OperandOf(DxbcAsmParser.OperandContext ctx)
+        internal static Operand OperandOf(DxbcAsmParser.OperandContext ctx, uint[] words = null)
         {
             var o = new Operand { Raw = ctx.GetText(), Negate = ctx.MINUS() != null };
             o.Abs = ctx.PIPE() != null && ctx.PIPE().Length > 0;
@@ -510,6 +534,14 @@ namespace ShaderRipper.Ast
                     return o;
                 }
                 var numbers = lit.number();
+                if (words != null)
+                {
+                    o.LitBits = words;
+                    o.Lit = Array.ConvertAll(words, BitConverter.UInt32BitsToSingle);
+                    o.IntLit = words.Any(word => word != 0) && numbers.All(Integral) &&
+                               numbers.Select(Bits).SequenceEqual(words);
+                    return o;
+                }
                 o.Lit = new float[numbers.Length];
                 o.LitBits = new uint[numbers.Length];
                 o.IntLit = numbers.Length > 0;

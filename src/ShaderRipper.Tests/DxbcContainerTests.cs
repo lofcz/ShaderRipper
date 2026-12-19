@@ -1,7 +1,9 @@
 using System;
 using System.Linq;
 using NUnit.Framework;
+using ShaderRipper.Ast;
 using ShaderRipper.Data;
+using ShaderRipper.Emit;
 
 namespace ShaderRipper.Tests;
 
@@ -64,6 +66,60 @@ public class DxbcContainerTests
 
     private static byte[] Payload(params byte[] values) => values;
 
+    private static byte[] Move(params uint[] values)
+    {
+        bool vector = values.Length == 4;
+        uint[] tokens =
+        [
+            0x10040, (uint)(7 + values.Length), // vs_4_0
+            vector ? 0x08000036u : 0x05000036u, vector ? 0x001020f2u : 0x00102012u, 0,
+            vector ? 0x4002u : 0x4001u, .. values, 0x0100003e
+        ];
+        var program = new byte[4 * tokens.Length];
+        for (int i = 0; i < tokens.Length; ++i) Magic(program, i * 4, tokens[i]);
+        return Build(("SHDR", program));
+    }
+
+    [TestCase(0x00000001u, true)]
+    [TestCase(0xffffffffu, true)]
+    [TestCase(0x3f800000u, false)]
+    [TestCase(0x3f800002u, false)]
+    [TestCase(0x80000000u, false)]
+    [TestCase(0x40490fdbu, false)]
+    public void ManagedWordsDisambiguateRoundedImmediates(uint word, bool integer)
+    {
+        var program = BlobTool.ManagedDisassemble(Move(word));
+        var module = Module.Read(program);
+        Assert.That(module.ParseErrors, Is.Zero);
+        Assert.That(module.Source, Is.EqualTo(program.Text));
+        var value = module.Code[0].Args[1];
+        Assert.That(value.LitBits, Is.EqualTo(new[] { word }));
+        Assert.That(BitConverter.SingleToUInt32Bits(value.Lit[0]), Is.EqualTo(word));
+        Assert.That(value.IntLit, Is.EqualTo(integer));
+    }
+
+    [Test]
+    public void BinaryVectorsKeepTheirExactBitsThroughEmission()
+    {
+        uint[] words = [0x3f800002u, 0x80000000u, 0x40490fdbu, 1u];
+        var module = Module.Read(BlobTool.ManagedDisassemble(Move(words)));
+        Assert.That(module.Code[0].Args[1].LitBits, Is.EqualTo(words));
+        string text = HlslEmitter.Emit(module, standalone: true).Hlsl;
+        Assert.That(text, Does.Contain("1.0000002f"));
+        Assert.That(text, Does.Contain("asfloat(0x80000000u)"));
+        Assert.That(text, Does.Contain("3.1415927f"));
+        Assert.That(text, Does.Contain("asfloat(0x00000001u)"));
+    }
+
+    [TestCase("mov o0.x, l(1,2,3,4)")]
+    [TestCase("mov o0.x, r1.x")]
+    [TestCase("nop\nmov o0.x, l(1)")]
+    public void NativeWordsCannotSlideToAnUnrelatedOperand(string instruction)
+    {
+        var program = BlobTool.ManagedDisassemble(Move(1u), $"vs_4_0\n{instruction}\nret\n");
+        Assert.Throws<InvalidOperationException>(() => Module.Read(program));
+    }
+
     [Test]
     public void ParallelManagedDisassembliesReturnTheSameShader()
     {
@@ -73,7 +129,7 @@ public class DxbcContainerTests
         Magic(program, 8, 0x0100003e); // ret
         var shader = Build(("SHDR", program));
         var results = new string[128];
-        Parallel.For(0, results.Length, i => results[i] = BlobTool.ManagedDisassemble(shader));
+        Parallel.For(0, results.Length, i => results[i] = BlobTool.ManagedDisassemble(shader)?.Text);
         Assert.That(results[0], Does.Contain("vs_4_0"));
         Assert.That(results.Distinct().Count(), Is.EqualTo(1));
     }

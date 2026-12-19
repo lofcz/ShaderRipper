@@ -1954,8 +1954,8 @@ namespace ShaderRipper.Game
                         File.WriteAllText(Path.Combine(dir, $"{slot.BlobIndex}_{stage}.orig.asm"), disassembly);
                 }
 
-                string asm = BlobTool.Disassemble(container);
-                if (asm == null)
+                var disassembly = BlobTool.Disassemble(container);
+                if (disassembly == null)
                 {
                     KeepOriginal(sub?.Stage?.ToLowerInvariant() ?? "unknown");
                     s.Skipped++;
@@ -1963,7 +1963,19 @@ namespace ShaderRipper.Game
                 }
                 s.Disassembled++;
 
-                var module = Ast.Module.Read(asm);
+                string asm = disassembly.Text;
+                Ast.Module module;
+                try
+                {
+                    module = Ast.Module.Read(disassembly);
+                }
+                catch (InvalidOperationException error)
+                {
+                    KeepOriginal(sub?.Stage?.ToLowerInvariant() ?? "unknown", asm);
+                    s.Notes.Add($"{name}/{info.Name} program {slot.BlobIndex}: {error.Message}");
+                    s.Skipped++;
+                    continue;
+                }
                 string stage = string.IsNullOrEmpty(module.Stage) ? "unknown" : module.Stage;
                 // ShaderLab assembly here has only vertex and pixel entry points.
                 // Hull, domain and geometry bytecode can still be exported intact.
