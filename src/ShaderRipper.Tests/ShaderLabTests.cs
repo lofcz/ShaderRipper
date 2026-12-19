@@ -14,6 +14,38 @@ namespace ShaderRipper.Tests;
 public class ShaderLabCheckTests
 {
     [Test]
+    public void LegacyKeywordGroupsRetainUnambiguousScope()
+    {
+        var source = new Pass { LocalKeywords = { "A", "B" } };
+        var pass = new ShaderLab.PassText();
+        var group = new VariantPlan.Group { Name = "A", Alternatives = { "B" } };
+        string Pragma() => GameExport.KeywordPragma(group, new ParsedForm(), pass, source);
+        Assert.That(Pragma(), Is.EqualTo("#pragma multi_compile_local __ A B"));
+        source.GlobalKeywords.Add("A");
+        Assert.That(Pragma(), Is.EqualTo("#pragma multi_compile __ A B"));
+        Assert.That(pass.Notes, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void ConditionalTargetMustBeExplainedByOneKeyword()
+    {
+        var a = new SubProgram { GpuProgramType = 6, ShaderRequirements = 1, PassKeywords = new() };
+        var b = new SubProgram { GpuProgramType = 15, ShaderRequirements = 227, PassKeywords = new() { "FEATURE" } };
+        Assert.That(GameExport.SerializedTargets(new() { a, b }),
+            Is.EqualTo(new[] { "target 2.0", "target 3.0 FEATURE" }));
+        b.PassKeywords.Add("AMBIGUOUS");
+        Assert.That(GameExport.SerializedTargets(new() { a, b }), Is.Null);
+        b.ShaderRequirements = 3819 | (1 << 20);
+        Assert.That(GameExport.SerializedTargets(new() { b }),
+            Is.EqualTo(new[] { "target 3.5", "require msaatex" }));
+        b.ShaderRequirements = 0;
+        Assert.That(GameExport.SerializedTargets(new() { b }), Is.Null);
+        b.ShaderRequirements = 33;
+        b.GpuProgramType = 24;
+        Assert.That(GameExport.SerializedTargets(new() { b }), Is.Null);
+    }
+
+    [Test]
     public void IdenticalVariantBodiesKeepTheirGuardOrderAndFallback()
     {
         const string first = "float4 frag() : SV_Target { return 1.0; }";

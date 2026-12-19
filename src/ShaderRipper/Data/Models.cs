@@ -132,6 +132,8 @@ namespace ShaderRipper.Data
 
     internal sealed class Pass
     {
+        public readonly HashSet<string> LocalKeywords = new();
+        public readonly HashSet<string> GlobalKeywords = new();
         public string StateName = "";
         public ShaderPassKind Kind;
         public string GrabTextureName = "";
@@ -210,6 +212,7 @@ namespace ShaderRipper.Data
         public string Stage = "";
         public int BlobIndex;
         public int GpuProgramType;
+        public long ShaderRequirements;
 
         /// <summary>
         /// <c>m_KeywordIndices</c>: indices into the pass's name table naming the

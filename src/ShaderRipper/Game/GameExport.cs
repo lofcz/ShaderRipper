@@ -2534,7 +2534,7 @@ namespace ShaderRipper.Game
 
                     if (programs.TryGetValue(p, out var pb))
                     {
-                        FillPass(pt, pb, sh.ParsedForm);
+                        FillPass(pt, pb, sh.ParsedForm, p);
                         // Each stage of the pass contributes its own copy of a note, and
                         // the lists differ by how many registers that stage happened to
                         // use.  One note per subject, the most complete one.
@@ -2867,12 +2867,46 @@ namespace ShaderRipper.Game
             return sb.ToString();
         }
 
-        private static string KeywordPragma(VariantPlan.Group group, ParsedForm form, Emit.ShaderLab.PassText pass)
+        // The DXBC model describes a backend, whereas the serialized requirements
+        // control Unity's feature checks and SHADER_TARGET in the source includes.
+        internal static string[] SerializedTargets(List<SubProgram> programs)
+        {
+            const long msaa = 1 << 20;
+            string Model(long flags) => flags switch
+            {
+                1 => "2.0",
+                33 => "2.5",
+                227 => "3.0",
+                3819 => "3.5",
+                _ => null
+            };
+            if (programs.Count == 0 || programs.Any(p =>
+                p.GpuProgramType is not (6 or 7 or 8 or 15 or 16 or 17 or 18))) return null;
+            var groups = programs.GroupBy(p => p.ShaderRequirements).OrderBy(g => g.Key).ToArray();
+            if (groups.Length == 1 && groups[0].Key == (3819 | msaa))
+                return new[] { "target 3.5", "require msaatex" };
+            if (groups.Length > 2 || groups.Any(g => Model(g.Key) == null)) return null;
+            string first = "target " + Model(groups[0].Key);
+            if (groups.Length == 1) return new[] { first };
+            if (programs.Any(p => p.PassKeywords == null)) return null;
+            // Only a single unambiguous keyword can explain a conditional upgrade.
+            var keys = groups[1].First().PassKeywords.Where(k =>
+                groups[1].All(p => p.PassKeywords.Contains(k)) && groups[0].All(p => !p.PassKeywords.Contains(k))
+                && Regex.IsMatch(k, @"^[A-Za-z_]\w*$")).ToArray();
+            return keys.Length == 1 ? new[] { first, "target " + Model(groups[1].Key) + " " + keys[0] } : null;
+        }
+
+        internal static string KeywordPragma(VariantPlan.Group group, ParsedForm form, Emit.ShaderLab.PassText pass, Pass source)
         {
             var names = new[] { group.Name }.Concat(group.Alternatives).ToList();
             bool known = names.All(n => form.KeywordNames.IndexOf(n) is int i && i >= 0 && i < form.KeywordFlags.Count);
             bool local = known && names.All(n => (form.KeywordFlags[form.KeywordNames.IndexOf(n)] & 1) != 0);
             bool global = known && names.All(n => (form.KeywordFlags[form.KeywordNames.IndexOf(n)] & 1) == 0);
+            if (form.KeywordNames.Count == 0)
+            {
+                local = names.All(n => source.LocalKeywords.Contains(n) && !source.GlobalKeywords.Contains(n));
+                global = names.All(n => source.GlobalKeywords.Contains(n) && !source.LocalKeywords.Contains(n));
+            }
             if (!local && !global)
                 pass.Notes.Add("Keyword scope unknown or mixed; keeping multi_compile: " + string.Join(" ", names));
             return "#pragma multi_compile" + (local ? "_local" : "") + " __ " + string.Join(" ", names);
@@ -2909,7 +2943,7 @@ namespace ShaderRipper.Game
             (pb.FormatOf.TryGetValue("vs", out string v) && v == "dxbc")
             || (pb.FormatOf.TryGetValue("ps", out string p) && p == "dxbc");
 
-        private static void FillPass(Emit.ShaderLab.PassText pt, PassBuild pb, ParsedForm form)
+        private static void FillPass(Emit.ShaderLab.PassText pt, PassBuild pb, ParsedForm form, Pass source)
         {
             bool hasKeywords = pb.Keys.Any(k => k.Length > 0) || pb.GKeys.Any(k => k.Length > 0);
             pt.Target = pb.Target;
@@ -2957,7 +2991,8 @@ namespace ShaderRipper.Game
                 var glslKeys = pb.GKeys.Where(k => pb.Glsl.ContainsKey(k)).ToList();
                 var glslSets = glslKeys.Select(k => new HashSet<string>(pb.Glsl[k].kw, StringComparer.Ordinal)).ToList();
                 var groups = VariantPlan.Groups(glslKeys.Select(k => pb.Glsl[k].kw));
-                pt.Pragmas.AddRange(groups.Select(g => KeywordPragma(g, form, pt)));
+                pt.Pragmas.AddRange(groups.Select(g => KeywordPragma(g, form, pt, source)));
+                pt.TargetPragmas = SerializedTargets(source.SubPrograms);
                 var glslAnalysis = VariantPlan.Analyze(groups, glslSets);
                 pt.Notes.AddRange(glslAnalysis
                     .Notes.Select(n => $"{glslKeys.Count} GLSL keyword variant(s), {groups.Count} pragma line(s): " + n));
@@ -3001,7 +3036,7 @@ namespace ShaderRipper.Game
                                 .ToList();
             var groups2 = VariantPlan.Groups(kwSets);
             var sets2 = kwSets.Select(k => new HashSet<string>(k, StringComparer.Ordinal)).ToList();
-            pt.Pragmas.AddRange(groups2.Select(g => KeywordPragma(g, form, pt)));
+            pt.Pragmas.AddRange(groups2.Select(g => KeywordPragma(g, form, pt, source)));
             int total = kwSets.Count();
             pt.Notes.Add($"{total} keyword variant(s), {groups2.Count} pragma line(s)");
             pt.Notes.AddRange(VariantPlan.Analyze(groups2, sets2).Notes);

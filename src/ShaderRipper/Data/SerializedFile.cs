@@ -767,6 +767,8 @@ namespace ShaderRipper.Data
                         Stage = stage.Item2,
                         BlobIndex = Int(sp, "m_BlobIndex"),
                         GpuProgramType = Int(sp, "m_GpuProgramType"),
+                        ShaderRequirements = sp.TryGetValue("m_ShaderRequirements", out var req) &&
+                            long.TryParse(req?.ToString(), out long mask) ? mask : 0,
                         ParameterBlobIndex = paramIdxMap.TryGetValue(si, out var pbi) ? pbi : -1,
                     };
                     if (sp.TryGetValue("m_KeywordIndices", out var kiv))
@@ -779,9 +781,11 @@ namespace ShaderRipper.Data
                                 prog.PassKeywords ??= new List<string>();
                                 foreach (var item in AsList(indices))
                                     if (int.TryParse(item?.ToString(), out int index) &&
-                                        idxToName.TryGetValue(index, out string keyword) &&
-                                        !prog.PassKeywords.Contains(keyword))
-                                        prog.PassKeywords.Add(keyword);
+                                        idxToName.TryGetValue(index, out string keyword))
+                                    {
+                                        (field == "m_LocalKeywordIndices" ? o.LocalKeywords : o.GlobalKeywords).Add(keyword);
+                                        if (!prog.PassKeywords.Contains(keyword)) prog.PassKeywords.Add(keyword);
+                                    }
                             }
                     ReadConstantBuffers(sp, idxToName, prog);
                     ReadConstantBuffers(pvd, idxToName, prog);

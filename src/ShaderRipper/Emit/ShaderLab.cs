@@ -102,7 +102,8 @@ namespace ShaderRipper.Emit
             /// back-translated from.
             /// </summary>
             public string Source = "";
-            /// <summary>GLSL-derived bodies need the cginc includes and target 3.0.</summary>
+            public string[] TargetPragmas;
+            /// <summary>GLSL-derived bodies need the cginc includes.</summary>
             public bool GlslIncludes;
             /// <summary>
             /// Shader model the pass was compiled for, as <c>40</c> / <c>50</c>, or 0
@@ -502,12 +503,14 @@ namespace ShaderRipper.Emit
         /// </summary>
         private static void AppendTarget(StringBuilder sb, PassText p, IEnumerable<string> body = null)
         {
-            // The translated body is register level: `Texture2D` + `SamplerState`
-            // declarations, `.Sample()` lookups, `asuint`/`asfloat` and `[loop]`.
-            // Unity compiles a program with no `#pragma target` as 2.5, which
-            // rejects every one of those, so the pass states the model the original
-            // program was built for -- and never less than 4.0, because the syntax
-            // itself requires it.
+            if (p.TargetPragmas != null)
+            {
+                foreach (string pragma in p.TargetPragmas)
+                    sb.Append("            #pragma ").Append(pragma).Append('\n');
+                return;
+            }
+            // Without a known requirement set, use the backend model and leave
+            // room for register-level texture and integer instructions.
             int model = Math.Max(p.Target, 40);
             // Multisampled textures, UAVs and `Texture.Load` are SM5 features.  The
             // target is also what Unity compiles the kernel against, so a 4.0
