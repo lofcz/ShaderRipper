@@ -57,19 +57,7 @@ namespace ShaderRipper.Emit
 
         private bool IsEngineName(string name)
         {
-            // A shader that turns `UNITY_LIGHT_PROBE_PROXY_VOLUME` on makes the
-            // include declare the probe-volume block, so the LOCAL copy must not be
-            // emitted -- the two would collide ("redefinition of
-            // 'unity_ProbeVolumeParams'").  This is checked before the Properties
-            // test below, because a shader may list an engine global in its
-            // Properties block without owning it.
-            if (_engineRequestsLppv && name.StartsWith("unity_ProbeVolume", StringComparison.Ordinal))
-                return true;
-            // The same holds for the names the default include chain declares but a
-            // shader happens to repeat in Properties:
-            // `unity_ProbeVolumeParams` / `_LightColor0` are engine uploads either
-            // way, and putting them in `UnityPerMaterial` collides with the
-            // include's copy.  Ownership is decided by who FILLS the value.
+            if (ProbeVolume.ContainsKey(name)) return true;
             // The names in `NeedsLocalDeclaration` are engine uploads the include
             // chain does not declare.  They belong in the ENGINE branch -- not in
             // `UnityPerMaterial`, which is the buffer the MATERIAL fills -- and the
@@ -98,10 +86,9 @@ namespace ShaderRipper.Emit
         {
             "_LightColor0", "_LightColor1", "_LightColor2", "_LightColor3",
             "_SpecColor", "_LightTexture0", "_LightTextureB0", "_LightMatrix0",
+            "unity_WorldToLight", // AutoLight.cginc is not part of UnityCG.cginc.
             "_ShadowMapTexture", "_ShadowOffsets0", "_ShadowOffsets1",
             "_ShadowOffsets2", "_ShadowOffsets3",
-            "unity_ProbeVolumeParams", "unity_ProbeVolumeWorldToObject",
-            "unity_ProbeVolumeSizeInv", "unity_ProbeVolumeMin",
             // URP-era matrices the payload references but `UnityShaderVariables`
             // never declares -- it ships `unity_MatrixV/P/VP` and the derived
             // `unity_MatrixMV/MVP`, but no inverse-VP.  Engine uploads either way,
@@ -119,6 +106,8 @@ namespace ShaderRipper.Emit
             "_Time", "_SinTime", "_CosTime", "_DeltaTime", "_ProjectionParams",
             "_ScreenParams", "_ZBufferParams", "_OrthoParams", "_WorldSpaceCameraPos",
             "_WorldSpaceLightPos0", "_LightColor0", "_SpecColor",
+            "_LightPositionRange", "_LightProjectionParams", "_LightShadowData",
+            "_LightSplitsNear", "_LightSplitsFar",
             "_LightTexture0", "_LightTextureB0", "_LightMatrix0",
             "_ShadowMapTexture", "_ShadowOffsets0", "_ShadowOffsets1",
             "_ShadowOffsets2", "_ShadowOffsets3",
@@ -150,6 +139,8 @@ namespace ShaderRipper.Emit
             "unity_WorldToCamera", "unity_CameraToWorld",
             "unity_CameraProjection", "unity_CameraInvProjection",
             "unity_WorldToShadow",
+            "_LightPositionRange", "_LightProjectionParams", "_LightShadowData",
+            "_LightSplitsNear", "_LightSplitsFar",
             "unity_DynamicLightmap_HDR",
             // per-frame scalars and vectors
             "_Time", "_SinTime", "_CosTime", "_DeltaTime",
@@ -333,12 +324,6 @@ namespace ShaderRipper.Emit
             if (System.Text.RegularExpressions.Regex.IsMatch(src, @"(?<![A-Za-z0-9_])atomicAdd\s*\("))
                 _synthHelpers.Add("atomicAdd");
 
-            // The payload's own text says whether it expects the engine to declare
-            // `unity_ProbeVolumeParams`: the pragma that turns
-            // `UNITY_LIGHT_PROBE_PROXY_VOLUME` on is the same one that makes the
-            // include declare it.
-            _engineRequestsLppv = src.Contains("UNITY_LIGHT_PROBE_PROXY_VOLUME", StringComparison.Ordinal);
-
             // Every identifier in the payload, so EngineBuiltins can declare the
             // engine's own names exactly when the body mentions them.  A GLSL
             // built-in is recorded under its HLSL name as well: the body says
@@ -369,14 +354,14 @@ namespace ShaderRipper.Emit
         private readonly bool _usesSampleId;
         private readonly bool _usesFragDepth;
 
-        /// <summary>
-        /// The payload declares `UNITY_LIGHT_PROBE_PROXY_VOLUME`, so its own
-        /// copy of `unity_ProbeVolumeParams` is behind the same guard the include
-        /// uses.  A shader without the pragma gets the local declaration instead;
-        /// declaring both would be the redefinition this whole branch exists to
-        /// avoid.
-        /// </summary>
-        private readonly bool _engineRequestsLppv;
+        private static readonly Dictionary<string, string> ProbeVolume = new(StringComparer.Ordinal)
+        {
+            ["unity_ProbeVolumeParams"] = "float4",
+            ["unity_ProbeVolumeWorldToObject"] = "float4x4",
+            ["unity_ProbeVolumeSizeInv"] = "float3",
+            ["unity_ProbeVolumeMin"] = "float3",
+            ["unity_ProbeVolumeSH"] = "Texture3D",
+        };
 
         /// <summary>
         /// Translate a whole payload: both stages into one HLSL block, which is
@@ -401,6 +386,7 @@ namespace ShaderRipper.Emit
             var engineNames = new List<string>();
             // One union per payload, shared by its stages and by nothing else.
             var materialUnion = new Dictionary<string, string>(StringComparer.Ordinal);
+            var probes = new HashSet<string>(StringComparer.Ordinal);
             bool usesTransformTex = false;
             bool usesClipPos = false;
             var synthNeeded = new SortedSet<string>(StringComparer.Ordinal);
@@ -422,6 +408,7 @@ namespace ShaderRipper.Emit
                 // after Split() -- reading it before would always see an empty list
                 // and drop the include line.
                 engineNames.AddRange(t._engineNames);
+                probes.UnionWith(ProbeVolume.Keys.Where(t._usedNames.Contains));
                 usesTransformTex |= t._usedTransformTex;
                 usesClipPos |= t._usedClipPos;
                 // A struct's members are not free-standing globals: the vertex
@@ -448,7 +435,7 @@ namespace ShaderRipper.Emit
                                            || IsFunctionHead(globals))))
                     {
                         globals.Add(line);
-                        if (key == "{" || opensBlock) structDepth++;
+                        if (key == "{") structDepth++;
                         else if (structDepth > 0 && key is "}" or "};") structDepth--;
                         continue;
                     }
@@ -475,8 +462,8 @@ namespace ShaderRipper.Emit
             // URP-only names (`unity_LightData`) not at all, and dropping those
             // left the name undeclared.  Only names verified unconditional in
             // `UnityShaderVariables.cginc` / `UnityLightingCommon.cginc` go.
-            bool includeEmitted = engineNames.Count > 0 || usesTransformTex || usesClipPos;
-            Func<string, bool> provided = name => includeEmitted && IncludeDeclared.Contains(name);
+            bool includeEmitted = probes.Count > 0 || engineNames.Count > 0 || usesTransformTex || usesClipPos;
+            Func<string, bool> provided = name => includeEmitted && (IncludeDeclared.Contains(name) || probes.Contains(name));
             MergeCbufferBlocks(globals, materialUnion, provided, includeEmitted, out bool payloadMaterial);
 
             var sb = new StringBuilder();
@@ -487,13 +474,19 @@ namespace ShaderRipper.Emit
             // under those names.  A private copy would compile and read zero, so the
             // include goes first -- once, at file scope, before any struct or entry
             // point.
-            // The engine's own globals (`unity_ObjectToWorld`, `_ScreenParams`,
-            // `_Time`) are declared by Unity's CGIncludes and filled by the engine
-            // under those names.  A private copy would compile and read zero, so the
-            // include goes first -- once, at file scope, before any struct or entry
-            // point.  A folded texture transform needs it too: the macro is there.
-            if (engineNames.Count > 0 || usesTransformTex || usesClipPos)
+            if (includeEmitted)
                 sb.Append("#include \"UnityCG.cginc\"\n\n");
+            // Unity can enable LPPV through tier settings even if the stripped
+            // GLSL contains no keyword. Follow the actual include's decision.
+            if (probes.Count > 0)
+            {
+                sb.Append("#if !UNITY_LIGHT_PROBE_PROXY_VOLUME\n");
+                foreach (var (name, type) in ProbeVolume)
+                    if (probes.Contains(name)) sb.Append(type).Append(' ').Append(name).Append(";\n");
+                if (probes.Contains("unity_ProbeVolumeSH"))
+                    sb.Append("SamplerState samplerunity_ProbeVolumeSH;\n");
+                sb.Append("#endif\n");
+            }
             // One `UnityPerMaterial` for the whole file, built from both stages'
             // property sets.  This is the buffer Unity fills from the Material; a
             // plain global of the same name compiles and reads zero, which is what
@@ -983,33 +976,8 @@ namespace ShaderRipper.Emit
             if (_usedNames.Contains("gl_Layer"))
                 yield return ("uint", "gl_Layer");
 
-            // `unity_ProbeVolumeParams` is declared by the include ONLY when
-            // `UNITY_LIGHT_PROBE_PROXY_VOLUME` is 1, and that macro defaults to 0
-            // (`UnityShaderVariables.cginc`: no `UNITY_NO_LPPV` -> 0).  A game
-            // shader that reads it without the matching pragma therefore has no
-            // declaration at all, and handing it to the include leaves the name
-            // undeclared ("undeclared identifier 'unity_ProbeVolumeParams'").
-            //
-            // The same holds for every other name in `NeedsLocalDeclaration`: the
-            // default include chain (`UnityCG.cginc` and what it pulls in) does not
-            // declare them.  Emitting the declaration here is what the DXBC route
-            // does with an unnamed `$Globals` member, and it is the only way the
-            // name exists at all.
-            if (!_engineRequestsLppv)
-            {
-                foreach (var (type, name) in LocalEngineDecls)
-                    if (_usedNames.Contains(name))
-                        yield return (type, name);
-            }
-            else
-            {
-                // With the pragma on, the probe-volume block comes from the include;
-                // only the light names remain local.
-                foreach (var (type, name) in LocalEngineDecls)
-                    if (!name.StartsWith("unity_ProbeVolume", StringComparison.Ordinal) &&
-                        _usedNames.Contains(name))
-                        yield return (type, name);
-            }
+            foreach (var (type, name) in LocalEngineDecls)
+                if (_usedNames.Contains(name)) yield return (type, name);
         }
 
         /// <summary>
@@ -1021,10 +989,7 @@ namespace ShaderRipper.Emit
             ("float4", "_LightColor0"), ("float4", "_LightColor1"),
             ("float4", "_LightColor2"), ("float4", "_LightColor3"),
             ("float4", "_SpecColor"),
-            ("float4", "unity_ProbeVolumeParams"),
-            ("float4x4", "unity_ProbeVolumeWorldToObject"),
-            ("float3", "unity_ProbeVolumeSizeInv"),
-            ("float3", "unity_ProbeVolumeMin"),
+            ("float4x4", "unity_WorldToLight"),
             ("float4x4", "unity_MatrixInvVP"), ("float4x4", "unity_MatrixInvP"),
         };
 
@@ -1149,7 +1114,7 @@ namespace ShaderRipper.Emit
                 // (UNITY_DECLARE_TEXCUBE), sampler and all -- a second pair is a
                 // redefinition.  `SamplerOf` spells the include's sampler at the
                 // call sites instead.
-                if (IncludeDeclared.Contains(name)) continue;
+                if (IncludeDeclared.Contains(name) || ProbeVolume.ContainsKey(name)) continue;
                 bool knownShape = TextureShapes.TryGetValue(type, out var shape);
                 string tex = knownShape ? shape.ObjectType : "Texture2D";
                 _sb.Append(tex).Append(' ').Append(name).Append(";\n");
@@ -1962,7 +1927,7 @@ namespace ShaderRipper.Emit
         /// </summary>
         private static string SamplerOf(string tex) =>
             tex == "unity_SpecCube1" ? "samplerunity_SpecCube0"
-            : IncludeDeclared.Contains(tex) ? "sampler" + tex
+            : IncludeDeclared.Contains(tex) || ProbeVolume.ContainsKey(tex) ? "sampler" + tex
             : "sampler_" + tex;
 
         private string TokenText(IToken t)
