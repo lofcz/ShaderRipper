@@ -10,7 +10,7 @@ internal static class GlslFlow
 {
     internal readonly record struct Ref(string Name, string Lanes = "")
     {
-        private static char Component(char c) => c switch
+        internal static char Component(char c) => c switch
         {
             'r' or 's' => 'x', 'g' or 't' => 'y', 'b' or 'p' => 'z', 'a' or 'q' => 'w', _ => c
         };
@@ -109,35 +109,60 @@ internal static class GlslFlow
         public G.CompoundStatementContext Context { get; } = context;
         public Assignment[] Statements { get; } = context.statement().Select(Assign).ToArray();
 
+        // Prove both reads refer to the same binding and that no intervening
+        // statement writes its lanes, including assignments inside a RHS.
         public bool Unchanged(Ref value, int a, int b)
         {
-            for (int i = Math.Min(a, b) + 1; i < Math.Max(a, b); ++i)
-                if (Statements[i] is not { } write || write.Target.Overlaps(value)) return false;
-            return true;
+            if (a < 0 || b < 0 || a >= Statements.Length || b >= Statements.Length) return false;
+            var first = Context.statement(a);
+            var second = Context.statement(b);
+            if (!ReferenceEquals(GlslBindings.Lookup(first, value.Name), GlslBindings.Lookup(second, value.Name)))
+                return false;
+            return !MayWrite(value, Math.Min(a, b) + 1, Math.Max(a, b), first);
         }
 
-        // Include conditional and compound writes when proving that a value
-        // survives to a stage boundary. An indexed destination may alias any lane.
-        public bool MayWrite(Ref value, int start, int end)
+        public bool MayWrite(Ref value, int start, int end, ParserRuleContext owner = null)
         {
+            var binding = GlslBindings.Lookup(owner ?? Context, value.Name);
             for (int i = start; i < end; i++)
-                if (Statements[i] is { } assignment
-                        ? assignment.Target.Overlaps(value) || Writes(assignment.Value.Node, value)
-                        : Writes(Context.statement(i), value)) return true;
+                if (Writes(Context.statement(i), value, binding)) return true;
             return false;
         }
 
-        private static bool Writes(ParserRuleContext node, Ref value)
+        private HashSet<string> _helpers;
+
+        private bool IsBarrier(G.FunctionCallContext call)
         {
-            if (node is G.DeclaratorContext d && d.IDENT().GetText() == value.Name) return true;
+            string name = call.Start.Text;
+            if (name is "atomicAdd" or "atomicMin" or "atomicMax" or "atomicAnd" or "atomicOr" or
+                "atomicXor" or "atomicExchange" or "atomicCompSwap" or "modf" or "frexp") return true;
+            if (_helpers == null)
+            {
+                var root = (ParserRuleContext)Context;
+                while (root.Parent is ParserRuleContext parent) root = parent;
+                _helpers = root is G.TranslationUnitContext unit ? unit.externalItem()
+                    .Select(item => item.functionDefinition()?.IDENT().GetText()).OfType<string>()
+                    .ToHashSet(StringComparer.Ordinal) : [];
+            }
+            // User functions can write globals and out/inout arguments.
+            return _helpers.Contains(name);
+        }
+
+        private bool Writes(ParserRuleContext node, Ref value, GlslBindings.Binding binding)
+        {
+            if (node is G.FunctionCallContext call && IsBarrier(call)) return true;
             if (node is G.AssignmentExpressionContext and not G.CondExprContext or G.PostfixIncExprContext
                 or G.PrefixIncExprContext)
             {
-                var target = (ParserRuleContext)node.GetChild(node is G.PrefixIncExprContext ? 1 : 0);
-                if (Read(target).Reference is not Ref lhs || lhs.Overlaps(value)) return true;
+                var target = Read((ParserRuleContext)node.GetChild(node is G.PrefixIncExprContext ? 1 : 0));
+                while (target is Index index) target = index.Receiver;
+                if (target.Reference is not Ref lhs ||
+                    lhs.Overlaps(value) && ReferenceEquals(binding, GlslBindings.Lookup(target.Node, lhs.Name))) return true;
             }
+            // A declaration introduces a fresh binding. Only its initializer
+            // can mutate a previously visible variable of the same name.
             for (int i = 0; i < node.ChildCount; i++)
-                if (node.GetChild(i) is ParserRuleContext child && Writes(child, value)) return true;
+                if (node.GetChild(i) is ParserRuleContext child && Writes(child, value, binding)) return true;
             return false;
         }
     }
