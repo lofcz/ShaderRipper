@@ -203,6 +203,7 @@ namespace ShaderRipper.Emit
         /// </summary>
         private readonly List<(string type, string name, string semantic)> _varyingOut = new();
         private readonly List<(string type, string name, string semantic)> _varyingIn = new();
+        private readonly HashSet<string> _clipDepth = new(StringComparer.Ordinal);
 
         /// <summary>
         /// Names the shader's Properties block declares.  A uniform in this set is a
@@ -399,7 +400,10 @@ namespace ShaderRipper.Emit
                 bool vertex = stage == "VERTEX";
                 var t = new GlslTranslator(text, vertex, props, materialUnion);
                 if (!vertex && vertexStage != null)
+                {
                     t._varyingOut.AddRange(vertexStage._varyingOut);
+                    t._clipDepth.UnionWith(vertexStage._clipDepth);
+                }
                 t.Read();
                 r.ParseErrors += t._r.ParseErrors;
                 if (t._r.ParseErrors > 0) continue;
@@ -1524,10 +1528,69 @@ namespace ShaderRipper.Emit
             // macro by the time the GLSL was generated.  See TransformTexChain.
             var withMacro = TransformTexChain.Fold(folded);
             if (withMacro != null) { folded = withMacro; _usedTransformTex = true; }
+            RestoreFogDepth(folded);
             _sb.Clear();
             foreach (string one in folded)
                 _sb.Append(_matrixColumns.Count == 0 ? one : MatrixIndex.Replace(one, ReadMatrixColumn)).Append('\n');
             return _sb.ToString();
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex PositionWrite =
+            new(@"^\s*o0(\.z)? = (\w+(?:\.\w+)?);$");
+        private static readonly System.Text.RegularExpressions.Regex FogProduct =
+            new(@"(?<= = )(\w+(?:\.\w+)?)\s*\*\s*unity_FogParams\.([xyz])\b");
+
+        // GLCore uses clip Z directly. Unity converts it on reversed-Z platforms.
+        // Only restore the macro when the vertex really wrote that depth to
+        // SV_POSITION, so custom fog based on world distance stays unchanged.
+        private void RestoreFogDepth(List<string> lines)
+        {
+            int positionLine = -1;
+            string depth = null;
+            if (_vertex)
+            {
+                for (int i = 0; i < lines.Count; ++i)
+                {
+                    var write = PositionWrite.Match(lines[i]);
+                    if (!write.Success) continue;
+                    if (positionLine >= 0) return;
+                    positionLine = i;
+                    depth = write.Groups[2].Value + (write.Groups[1].Success ? "" : ".z");
+                }
+                if (positionLine < 0) return;
+            }
+            bool IsDepth(string value, int use)
+            {
+                if (!_vertex) return _clipDepth.Contains(value);
+                if (value != depth) return false;
+                // HLSLcc recycles temporary registers, sometimes one lane at a time.
+                string[] parts = value.Split('.');
+                for (int i = Math.Min(use, positionLine) + 1; i < Math.Max(use, positionLine); i++)
+                {
+                    int at = lines[i].IndexOf(" = ", StringComparison.Ordinal);
+                    if (at < 0) continue;
+                    string[] lhs = lines[i][..at].Trim().Split('.');
+                    if (lhs[0] == parts[0] &&
+                        (lhs.Length == 1 || parts.Length == 1 || lhs[1].Contains(parts[1]))) return false;
+                }
+                return true;
+            }
+            for (int i = 0; i < lines.Count; ++i)
+            {
+                string line = lines[i];
+                if (_vertex && line.Contains(" = "))
+                {
+                    int at = line.IndexOf(" = ", StringComparison.Ordinal);
+                    string lhs = line[..at].Trim();
+                    if (IsDepth(line[(at + 3)..].TrimEnd(';'), i)
+                        && _varyingOut.Any(v => v.name == lhs || lhs.StartsWith(v.name + ".", StringComparison.Ordinal)))
+                        _clipDepth.Add(lhs);
+                }
+                if (!line.Contains("unity_FogParams.")) continue;
+                var match = FogProduct.Match(line);
+                if (!match.Success || !IsDepth(match.Groups[1].Value, i)) continue;
+                lines[i] = FogProduct.Replace(line, "UNITY_Z_0_FAR_FROM_CLIPSPACE($1) * unity_FogParams.$2");
+            }
         }
 
         private static readonly System.Text.RegularExpressions.Regex MatrixIndex =

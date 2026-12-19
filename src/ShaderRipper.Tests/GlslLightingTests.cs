@@ -8,6 +8,51 @@ namespace ShaderRipper.Tests;
 public class GlslLightingTests
 {
     [Test]
+    public void OnlyClipDepthFogReceivesPlatformDepthConversion()
+    {
+        var result = GlslTranslator.Translate("""
+            #ifdef VERTEX
+            uniform vec4 unity_FogParams;
+            in vec4 in_POSITION0;
+            out float vs_TEXCOORD0;
+            out float vs_TEXCOORD1;
+            out float vs_TEXCOORD2;
+            out float vs_TEXCOORD3;
+            vec4 u_xlat0;
+            void main()
+            {
+                u_xlat0 = in_POSITION0;
+                gl_Position = u_xlat0;
+                u_xlat0.xy = in_POSITION0.yx;
+                vs_TEXCOORD0 = u_xlat0.z;
+                vs_TEXCOORD1 = in_POSITION0.y;
+                vs_TEXCOORD2 = u_xlat0.z * unity_FogParams.z + unity_FogParams.w;
+                u_xlat0.xyz = in_POSITION0.zyx;
+                vs_TEXCOORD3 = u_xlat0.z;
+            }
+            #endif
+            #ifdef FRAGMENT
+            uniform vec4 unity_FogParams;
+            in float vs_TEXCOORD0;
+            in float vs_TEXCOORD1;
+            in float vs_TEXCOORD3;
+            out vec4 SV_Target0;
+            void main()
+            {
+                SV_Target0.x = vs_TEXCOORD0 * unity_FogParams.y;
+                SV_Target0.y = vs_TEXCOORD1 * unity_FogParams.y;
+                SV_Target0.z = vs_TEXCOORD3 * unity_FogParams.y;
+            }
+            #endif
+            """);
+        Assert.That(result.ParseErrors, Is.Zero);
+        Assert.That(result.Hlsl, Does.Contain("UNITY_Z_0_FAR_FROM_CLIPSPACE(u_xlat0.z) * unity_FogParams.z"));
+        Assert.That(result.Hlsl, Does.Contain("UNITY_Z_0_FAR_FROM_CLIPSPACE(texcoord0) * unity_FogParams.y"));
+        Assert.That(result.Hlsl, Does.Contain("= texcoord1 * unity_FogParams.y"));
+        Assert.That(result.Hlsl, Does.Contain("= texcoord3 * unity_FogParams.y"));
+    }
+
+    [Test]
     public void FragmentPreservesUnusedVertexOutputsAndRegisterOrder()
     {
         var result = GlslTranslator.Translate("""
