@@ -265,17 +265,25 @@ internal sealed class GlslSource
 
     internal static int? Location(G.FullySpecifiedTypeContext type)
     {
+        int? result = null;
+        bool Accept(GlslFlow.Expr expression)
+        {
+            if (!Integer(expression, out int value) || value < 0 || (result.HasValue && result != value)) return false;
+            result = value;
+            return true;
+        }
+
         foreach (var q in type.typeQualifier())
         {
             if (q.macroQualifier() is { } macro && macro.IDENT()?.GetText() == "UNITY_LOCATION" &&
-                macro.functionArgumentList()?.assignmentExpression() is [var arg] &&
-                Integer(GlslFlow.Read(arg), out int location) && location >= 0) return location;
+                (macro.functionArgumentList()?.assignmentExpression() is not [var arg] || !Accept(GlslFlow.Read(arg))))
+                return null;
             if (q.layoutQualifier() is not { } layout) continue;
             foreach (var id in layout.layoutQualifierId())
-                if (id.IDENT().GetText() == "location" && id.conditionalExpression() is { } expr &&
-                    Integer(GlslFlow.Read(expr), out int value) && value >= 0) return value;
+                if (id.IDENT().GetText() == "location" &&
+                    (id.conditionalExpression() is not { } expr || !Accept(GlslFlow.Read(expr)))) return null;
         }
-        return null;
+        return result;
     }
 
     /// <summary>Names shared with backends whose own reflection lacks them.</summary>
@@ -285,6 +293,7 @@ internal sealed class GlslSource
         public readonly List<string> Interpolators = [];
         public readonly Dictionary<int, string> VertexTextures = [];
         public readonly Dictionary<int, string> FragmentTextures = [];
+        private readonly HashSet<(bool Vertex, int Location)> ambiguous = [];
 
         internal void Include(GlslSource source)
         {
@@ -300,7 +309,16 @@ internal sealed class GlslSource
                     if (type.typeSpecifier().typeSpecifierNonArray().Start.Type != GlslLexer.SAMPLER2D ||
                         Location(type) is not int location || names.Length != 1) continue;
                     var target = stage.Vertex ? VertexTextures : FragmentTextures;
-                    target.TryAdd(location, names[0].IDENT().GetText());
+                    var key = (stage.Vertex, location);
+                    if (ambiguous.Contains(key)) continue;
+                    string texture = names[0].IDENT().GetText();
+                    if (target.TryGetValue(location, out string previous) && previous != texture)
+                    {
+                        // A stripped backend cannot know which conditional declaration is active.
+                        target.Remove(location);
+                        ambiguous.Add(key);
+                    }
+                    else target[location] = texture;
                 }
                 else if (stage.Vertex)
                 {

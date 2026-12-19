@@ -10,6 +10,36 @@ public class GlslGuardTests
         .Declarations.SelectMany(d => d.declaratorList().declarator()).Select(d => d.IDENT().GetText()).ToArray();
 
     [Test]
+    public void AmbiguousLocationsAreNeverBorrowedAcrossBranchesOrStages()
+    {
+        var source = new GlslSource("""
+            #ifdef VERTEX
+                #if FEATURE
+                    layout(location=0) uniform sampler2D _Day;
+                #else
+                    UNITY_LOCATION(0) uniform sampler2D _Night;
+                #endif
+                layout(location=1) UNITY_LOCATION(2) uniform sampler2D _Conflicting;
+                layout(location=3) uniform sampler2D _Stable;
+            #else
+                layout(location=0) uniform sampler2D _Pixel;
+            #endif
+            """);
+        Assert.That(source.Errors, Is.Zero);
+        var names = new GlslSource.Interface();
+        names.Include(source);
+        names.Include(new GlslSource("""
+            #ifdef VERTEX
+                UNITY_LOCATION(0) uniform sampler2D _Day;
+                UNITY_LOCATION(3) uniform sampler2D _Stable;
+            #endif
+            """));
+        Assert.That(names.VertexTextures, Has.Count.EqualTo(1));
+        Assert.That(names.VertexTextures[3], Is.EqualTo("_Stable"));
+        Assert.That(names.FragmentTextures[0], Is.EqualTo("_Pixel"));
+    }
+
+    [Test]
     public void UnknownFeatureDoesNotConsumeLaterStageGuards()
     {
         var source = new GlslSource("""
