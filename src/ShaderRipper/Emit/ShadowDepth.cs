@@ -9,11 +9,20 @@ namespace ShaderRipper.Emit;
 /// Edits address original nodes, so unrelated expressions retain their source.</summary>
 internal sealed class ShadowDepth
 {
-    private readonly Dictionary<ParserRuleContext, string> _edits = new();
+    internal enum Operation { Fog, LinearBias, CubeComparison }
+    internal readonly record struct Rewrite(Operation Kind, Ref Argument);
+    private readonly Dictionary<ParserRuleContext, Rewrite> _edits = new();
+    public readonly HashSet<G.StatementContext> Claimed = new();
     public readonly HashSet<Ref> Varyings = new();
     public bool CubeSamples { get; private set; }
     public bool Changed => _edits.Count != 0;
-    public string Replacement(ParserRuleContext node) => _edits.GetValueOrDefault(node);
+    internal bool TryGet(ParserRuleContext node, out Rewrite edit) => _edits.TryGetValue(node, out edit);
+
+    private void Replace(Assignment statement, Expr source, Operation op, Ref argument)
+    {
+        _edits.Add(source.Node, new Rewrite(op, argument));
+        Claimed.Add(statement.Node);
+    }
 
     public const string CubeHelper = """
         float4 _sriCubeCoord(float4 uv)
@@ -26,11 +35,11 @@ internal sealed class ShadowDepth
 
         """;
 
-    public void Analyze(G.CompoundStatementContext body, bool vertex, Func<string, string> identifier,
+    public void Analyze(IReadOnlyList<Block> blocks, bool vertex, Func<string, string> identifier,
                         IReadOnlySet<string> varyingNames, bool cubeSampler)
     {
         string Name(string name) => identifier(name) ?? name;
-        var block = new Block(body);
+        var block = blocks[0];
         var writes = block.Statements;
         var position = new Ref("gl_Position", "z");
         int clip = Array.FindIndex(writes, s => s != null && s.Target.Overlaps(position));
@@ -54,7 +63,7 @@ internal sealed class ShadowDepth
                 if (depth is Ref z && s.Value.Reference == z && varyingNames.Contains(Name(s.Target.Name)) &&
                     block.Unchanged(z, i, clip) && !block.MayWrite(s.Target, i + 1, writes.Length))
                     Varyings.Add(s.Target);
-                if (s.Target == position) Caster(writes, i, Name);
+                if (s.Target == position) Caster(writes, i);
             }
             if (s.Value is Binary { Op: G.PLUS, Left: var product, Right.Reference: Ref("unity_FogParams", "w") })
                 Fog(product, "z", i);
@@ -62,8 +71,7 @@ internal sealed class ShadowDepth
         }
         if (!vertex && cubeSampler)
         {
-            foreach (var nested in Nested(body)) Cube(new Block(nested), Name);
-            Cube(block, Name);
+            foreach (var scope in blocks) Cube(scope);
         }
 
         void Fog(Expr value, string linearLane, int index)
@@ -75,19 +83,7 @@ internal sealed class ShadowDepth
                        : !Varyings.Contains(source) || !varyingNames.Contains(Name(source.Name)) ||
                          block.MayWrite(source, 0, index))
                 return;
-            string suffix = source.Lanes.Length == 0 ? "" : "." + source.Lanes;
-            _edits[coord.Node] = $"UNITY_Z_0_FAR_FROM_CLIPSPACE({Name(source.Name)}{suffix})";
-        }
-    }
-
-    private static IEnumerable<G.CompoundStatementContext> Nested(ParserRuleContext node)
-    {
-        for (int i = 0; i < node.ChildCount; i++)
-        {
-            if (node.GetChild(i) is not ParserRuleContext child ||
-                child is G.SimpleStmtContext or G.ExpressionContext or G.ReturnStmtContext) continue;
-            if (child is G.CompoundStatementContext block) yield return block;
-            foreach (var nested in Nested(child)) yield return nested;
+            Replace(writes[index], coord, Operation.Fog, source);
         }
     }
 
@@ -95,7 +91,7 @@ internal sealed class ShadowDepth
         expr is Literal l && double.TryParse(l.Token.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double n)
         && n == expected;
 
-    private void Caster(Assignment[] writes, int i, Func<string, string> name)
+    private void Caster(Assignment[] writes, int i)
     {
         if (i < 2 || writes[i].Value is not Binary { Op: G.PLUS,
             Left: Binary { Op: G.STAR, Left.Reference: Ref("unity_LightShadowBias", "y"), Right.Reference: Ref delta },
@@ -126,10 +122,10 @@ internal sealed class ShadowDepth
             !Constant(low, 0) || !Constant(high, 1) || c != z || offset.Reference != clamp) return;
 
         // Replace only the final expression. Other outputs may reuse the temporaries.
-        _edits[writes[i].Value.Node] = $"UnityApplyLinearShadowBias({name(pos)}).z";
+        Replace(writes[i], writes[i].Value, Operation.LinearBias, new Ref(pos));
     }
 
-    private void Cube(Block block, Func<string, string> name)
+    private void Cube(Block block)
     {
         var writes = block.Statements;
         for (int i = 2; i < writes.Length; ++i)
@@ -150,7 +146,7 @@ internal sealed class ShadowDepth
                     || depth.Reference != d || writes[j+1]?.Value is not Call { Name: "texture",
                         Args: [Variable { Name: "hlslcc_zcmp_ShadowMapTexture" }, Variable uv] } sample
                     || ctor.Target != uv.Reference) continue;
-                _edits[sample.Node] = $"UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, _sriCubeCoord({name(uv.Name)}))";
+                Replace(writes[j+1], sample, Operation.CubeComparison, new Ref(uv.Name));
                 CubeSamples = true;
             }
         }

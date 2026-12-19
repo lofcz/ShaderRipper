@@ -77,6 +77,19 @@ internal static class GlslFlow
 
     internal record Assignment(G.StatementContext Node, Ref Target, Expr Value);
 
+    // Blocks share original syntax node identities across analysis passes.
+    // Branches are traversed separately and also remain barriers in their parent.
+    internal static IEnumerable<Block> Blocks(ParserRuleContext node)
+    {
+        if (node is G.CompoundStatementContext body) yield return new Block(body);
+        for (int i = 0; i < node.ChildCount; i++)
+        {
+            if (node.GetChild(i) is not ParserRuleContext child ||
+                child is G.SimpleStmtContext or G.ExpressionContext or G.ReturnStmtContext) continue;
+            foreach (var nested in Blocks(child)) yield return nested;
+        }
+    }
+
     private static Assignment Assign(G.StatementContext statement)
     {
         if (statement is not G.SimpleStmtContext s) return null;

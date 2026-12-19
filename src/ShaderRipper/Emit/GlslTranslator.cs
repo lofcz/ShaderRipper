@@ -37,6 +37,8 @@ namespace ShaderRipper.Emit
         private readonly Dictionary<string, string> _samplerKind = new(StringComparer.Ordinal);
         private readonly HashSet<string> _matrixColumns = new(StringComparer.Ordinal);
         private readonly HashSet<string> _packedMatrixArrays = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _arrays = new(StringComparer.Ordinal);
+        private readonly Dictionary<GlslParser.StatementContext, string> _statementEdits = new();
         /// <summary>
         /// Is this a name Unity synthesises for a texture property?
         ///
@@ -819,6 +821,7 @@ namespace ShaderRipper.Emit
                     string memberType = columnArray ? "float4x4" : type;
                     if (columnArray) arr = MatrixArraySuffix(mapped, arr);
                     if (memberType == "float4x4" && tarr.Length == 0 && arr.Length == 0) _matrixColumns.Add(mapped);
+                    if (tarr.Length != 0 || arr.Length != 0) _arrays.Add(mapped);
                     members.Add($"{memberType}|{mapped}{tarr}{arr}");
                 }
             }
@@ -996,6 +999,7 @@ namespace ShaderRipper.Emit
                     if (matrix) arr = MatrixArraySuffix(name, arr);
                 }
 
+                if (arr.Length != 0) _arrays.Add(name);
                 if (storage == "uniform")
                 {
                     _uniforms.Add((text, name + arr));
@@ -1385,11 +1389,20 @@ namespace ShaderRipper.Emit
             var statements = _main?.compoundStatement()?.statement();
             if (statements != null)
             {
-                _depth.Analyze(_main.compoundStatement(), _vertex, Identifier,
+                var blocks = GlslFlow.Blocks(_main.compoundStatement()).ToArray();
+                _depth.Analyze(blocks, _vertex, Identifier,
                     (_vertex ? _varyingOut : _varyingIn).Select(v => v.name).ToHashSet(StringComparer.Ordinal),
                     _samplerKind.TryGetValue("hlslcc_zcmp_ShadowMapTexture", out var shadow) && shadow == "samplerCubeShadow");
                 if (_depth.Changed) _usedClipPos = true;
                 if (_depth.CubeSamples) _synthHelpers.Add("cubeDepth");
+                foreach (var block in blocks)
+                {
+                    var plan = GlslTransforms.Plan(block, n => Identifier(n) ?? n,
+                        _arrays, _depth.Claimed, _matrixColumns);
+                    foreach (var (node, text) in plan.Replacements) _statementEdits.Add(node, text);
+                    _usedClipPos |= plan.UsedClipPos;
+                    _usedTransformTex |= plan.UsedTransformTex;
+                }
                 // The translated statement text carries the source's own layout,
                 // which is GLSLcc output: braces are glued to the preceding
                 // expression (`if(u_xlatb0){`) and the body is one flat column.
@@ -1430,35 +1443,22 @@ namespace ShaderRipper.Emit
             if (statements?.LastOrDefault() is not GlslParser.ReturnStmtContext)
                 foreach (var line in _stageReturn.Split('\n')) _sb.Append("    ").Append(line).Append('\n');
             _sb.Append("}\n\n");
-
-            // The payload unrolled every matrix-vector product into one assignment
-            // per row; put them back.  See MatrixChain.
-            var folded = MatrixChain.Fold(_sb.ToString().Split('\n').ToList(), true, out bool usedClipPos);
-            // A folded transform spells `UnityObjectToClipPos`, which is a macro in
-            // `UnityCG.cginc` rather than a variable, so the include has to come in
-            // for it exactly as it does for the texture transform.
-            if (usedClipPos) _usedClipPos = true;
-            // Same idea for Unity's texture transform, which no longer exists as a
-            // macro by the time the GLSL was generated.  See TransformTexChain.
-            var withMacro = TransformTexChain.Fold(folded);
-            if (withMacro != null) { folded = withMacro; _usedTransformTex = true; }
-            _sb.Clear();
-            foreach (string one in folded)
-                _sb.Append(_matrixColumns.Count == 0 ? one : MatrixIndex.Replace(one, ReadMatrixColumn)).Append('\n');
             return _sb.ToString();
         }
 
-
-        private static readonly System.Text.RegularExpressions.Regex MatrixIndex =
-            new(@"(?<![\w.])([A-Za-z_]\w*)\s*\[\s*(?:([0-3])\s*\])?");
-
-        private string ReadMatrixColumn(System.Text.RegularExpressions.Match match)
+        private string RenderDepth(ShadowDepth.Rewrite edit)
         {
-            string name = match.Groups[1].Value;
-            if (!_matrixColumns.Contains(name)) return match.Value;
-            return match.Groups[2].Success
-                ? Resolve.CbResolver.MatrixColumn(name, match.Groups[2].Value[0] - '0', 4)
-                : $"transpose({name})[";
+            var value = edit.Argument;
+            string name = Identifier(value.Name) ?? value.Name;
+            if (value.Lanes.Length > 0) name += "." + value.Lanes;
+            return edit.Kind switch
+            {
+                ShadowDepth.Operation.Fog => $"UNITY_Z_0_FAR_FROM_CLIPSPACE({name})",
+                ShadowDepth.Operation.LinearBias => $"UnityApplyLinearShadowBias({name}).z",
+                ShadowDepth.Operation.CubeComparison =>
+                    $"UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, _sriCubeCoord({name}))",
+                _ => throw new ArgumentOutOfRangeException(nameof(edit))
+            };
         }
 
         private string StageReturn(bool varying, bool mrt)
@@ -1538,7 +1538,9 @@ namespace ShaderRipper.Emit
         private string Render(ParserRuleContext ctx)
         {
             if (ctx == null) return "";
-            if (_depth.Replacement(ctx) is string replacement) return replacement;
+            if (_depth.TryGet(ctx, out var edit)) return RenderDepth(edit);
+            if (ctx is GlslParser.StatementContext st && _statementEdits.TryGetValue(st, out string replacement))
+                return replacement;
             string custom = Custom(ctx);
             if (custom != null) return custom;
 
@@ -1644,15 +1646,20 @@ namespace ShaderRipper.Emit
         {
             switch (ctx)
             {
-                case GlslParser.IndexExprContext access when _packedMatrixArrays.Count > 0:
+                case GlslParser.IndexExprContext access:
                 {
-                    string raw = access.postfixExpression().GetText();
-                    string name = Identifier(raw) ?? raw;
-                    if (!_packedMatrixArrays.Contains(name)) return null;
+                    if (GlslFlow.Read(access.postfixExpression()) is not GlslFlow.Variable symbol) return null;
+                    string name = Identifier(symbol.Name) ?? symbol.Name;
+                    bool packed = _packedMatrixArrays.Contains(name);
+                    if (!packed && !_matrixColumns.Contains(name)) return null;
+                    if (GlslSource.Integer(GlslFlow.Read(access.expression()), out int column) && column >= 0)
+                    {
+                        if (packed) return Resolve.CbResolver.MatrixColumn($"{name}[{column / 4}]", column % 4, 4);
+                        if (column < 4) return Resolve.CbResolver.MatrixColumn(name, column, 4);
+                    }
                     string index = Render(access.expression());
-                    if (int.TryParse(index, out int column) && column >= 0)
-                        return Resolve.CbResolver.MatrixColumn($"{name}[{column / 4}]", column % 4, 4);
-                    return $"transpose({name}[({index}) / 4])[({index}) % 4]";
+                    return packed ? $"transpose({name}[({index}) / 4])[({index}) % 4]"
+                                  : $"transpose({name})[{index}]";
                 }
                 case GlslParser.NamedCallContext nc: return Call(nc.IDENT().GetText(), Args(nc.functionArgumentList()));
                 case GlslParser.ConstructorCallContext cc:

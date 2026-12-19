@@ -65,6 +65,49 @@ public class GlslSourceTests
     }
 
     [Test]
+    public void MatrixAndDepthRewritesUseNodesEvenWhenOperationsShareALine()
+    {
+        var result = GlslTranslator.Translate("""
+            #ifdef VERTEX
+            uniform vec4 hlslcc_mtx4x4_M[4];
+            uniform vec4 _Tex_ST;
+            uniform vec4 unity_FogParams;
+            in vec4 in_POSITION0;
+            out vec2 vs_TEXCOORD0;
+            void main()
+            {
+                vec4 r; vec4 v = in_POSITION0;
+                r = hlslcc_mtx4x4_M[1]*vec4(v.y); r = v.xxxx * hlslcc_mtx4x4_M[0] + r;
+                r = r + hlslcc_mtx4x4_M[2] * v.zzzz; r = (hlslcc_mtx4x4_M[3] + r);
+                gl_Position=r; vs_TEXCOORD0.x = r.z * unity_FogParams.x;
+                vs_TEXCOORD0.y = hlslcc_mtx4x4_M /* column */ [ (2) ].y;
+            }
+            #endif
+            """);
+        Assert.That(result.ParseErrors, Is.Zero);
+        Assert.That(result.Hlsl, Does.Contain("r = mul(_M, float4(v.xyz, 1.0));")
+            .And.Contain("UNITY_Z_0_FAR_FROM_CLIPSPACE(r.z)")
+            .And.Contain("(_M._m02_m12_m22_m32).y"));
+    }
+
+    [Test]
+    public void ArrayAndMatrixReadsWithTheSameFieldSpellingStayDistinct()
+    {
+        var result = GlslTranslator.Translate("""
+            #ifdef VERTEX
+            struct Data { vec4 M[4]; };
+            uniform vec4 hlslcc_mtx4x4M[4];
+            void main() {
+                Data data; int i=1;
+                gl_Position = data.M[i] + hlslcc_mtx4x4M[i];
+            }
+            #endif
+            """);
+        Assert.That(result.ParseErrors, Is.Zero);
+        Assert.That(result.Hlsl, Does.Contain("data.M[i] + transpose(M)[i]"));
+    }
+
+    [Test]
     public void UnguardedStageIsInferredFromAnExactBuiltinToken()
     {
         var result = GlslTranslator.Translate("void main(){ gl_Position = vec4(gl_VertexID); }");
