@@ -2293,7 +2293,7 @@ namespace ShaderRipper.Emit
                 var map = vert ? _iface.VsInReg : _iface.PsInReg;
                 foreach (var line in _iface.BindInputs(map, vert ? "v" : "i", NeededInputComps))
                     Line(line.Trim());
-                if (_m.Code.SelectMany(ins => ins.Args).Any(a => a.Kind == RegKind.V && !string.IsNullOrEmpty(a.IndexRaw)))
+                if (_m.Code.SelectMany(ins => ins.Args).Any(a => a.Kind == RegKind.V && a.Indexed))
                 {
                     int extent = map.Keys.DefaultIfEmpty(0).Max() + 1;
                     Line($"float4 _inputs[{extent}];");
@@ -2516,7 +2516,7 @@ namespace ShaderRipper.Emit
         private int NeededInputComps(int reg)
         {
             int n = _m.Code.SelectMany(ins => ins.Args)
-                .Any(a => a.Kind == RegKind.V && !string.IsNullOrEmpty(a.IndexRaw)) ? 4 : 0;
+                .Any(a => a.Kind == RegKind.V && a.Indexed) ? 4 : 0;
             foreach (var ins in _m.Code)
                 foreach (var a in ins.Args)
                     if (a.Kind == RegKind.V && a.Index == reg)
@@ -2539,7 +2539,7 @@ namespace ShaderRipper.Emit
 
         // --------------------------------------------------------------- operands
 
-        private string Expr(Operand o, int comps = 0)
+        private string Expr(Operand o, int comps = 0, bool groupBase = false)
         {
             string core = Core(o);
             if (core == null) return null;
@@ -2574,7 +2574,7 @@ namespace ShaderRipper.Emit
                 }
             }
 
-            if (sw != null) core += sw;
+            if (sw != null) core = groupBase ? $"({core}){sw}" : core + sw;
 
             if (o.Abs) core = $"abs({core})";
             if (o.Negate) core = "-" + core;
@@ -2631,7 +2631,7 @@ namespace ShaderRipper.Emit
             return o.Kind switch
             {
                 RegKind.R => $"r{o.Index}",
-                RegKind.V => string.IsNullOrEmpty(o.IndexRaw) ? $"v{o.Index}" : $"_inputs[{CbIndex(o, o.Row)}]",
+                RegKind.V => !o.Indexed ? $"v{o.Index}" : $"_inputs[{CbIndex(o, o.Row)}]",
                 // A compute system value has no register number: it is the SV_*
                 // entry point argument of the same name.
                 RegKind.VSv => ComputeSvbake(o.Special),
@@ -2659,28 +2659,7 @@ namespace ShaderRipper.Emit
         /// <c>asint</c>; the array length comes from the declaration, so fxc can prove
         /// the index in range.
         /// </summary>
-        private string IndexableTemp(Operand o)
-        {
-            string arr = $"_x{o.Index}";
-            string raw = o.IndexRaw;
-            if (string.IsNullOrEmpty(raw))
-            {
-                // No bracket at all: the whole array, which HLSL cannot express as a
-                // value.  Element 0 is the only sane reading, and no compiler emits
-                // this form.
-                return $"{arr}[0]";
-            }
-            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int k))
-                return $"{arr}[{k}]";
-
-            var m = Regex.Match(raw, @"^(\w+)\.([xyzw])(?:\s*\+\s*(\d+))?$");
-            if (m.Success)
-            {
-                string off = m.Groups[3].Success ? " + " + m.Groups[3].Value : "";
-                return $"{arr}[{IntLane(m.Groups[1].Value, m.Groups[2].Value[0])}{off}]";
-            }
-            return $"{arr}[0]";
-        }
+        private string IndexableTemp(Operand o) => $"_x{o.Index}[{CbIndex(o, 0)}]";
 
         /// <summary>The identifier of a texture: the name the shader's own reflection gives
         /// it, or a positional one when the asset did not record it.
@@ -2711,11 +2690,7 @@ namespace ShaderRipper.Emit
         /// </summary>
         private string IcbRef(Operand o)
         {
-            if (_m.Icb.Count == 0) return null;
-            string raw = o.Raw ?? "";
-            int a = raw.IndexOf('['), b = raw.IndexOf(']');
-            if (a < 0 || b <= a) return null;
-            string idx = raw.Substring(a + 1, b - a - 1).Trim();
+            if (_m.Icb.Count == 0 || !o.Indexed) return null;
 
             // The index is taken modulo the table size.  fxc unrolls a loop whose
             // body indexes a small table and rejects the whole file (X3504) the
@@ -2724,20 +2699,9 @@ namespace ShaderRipper.Emit
             // index range provable, and since every index the original program can
             // reach is already inside the table, it changes nothing it can execute.
             int n = _m.Icb.Count;
-            var m = System.Text.RegularExpressions.Regex.Match(idx, @"^(\w+)\.([xyzw])(?:\s*\+\s*(\d+))?$");
-            if (m.Success)
-            {
-                string off = m.Groups[3].Success ? " + " + m.Groups[3].Value : "";
-                // abs() as well as the modulo: `%` keeps the sign of a negative
-                // operand, and a negative index is out of bounds again.  Every index
-                // the program can actually reach is non-negative, so this changes
-                // nothing it executes.
-                string e = $"abs({IntLane(m.Groups[1].Value, m.Groups[2].Value[0])}{off})";
-                return n == 1 ? "_icb[0]" : $"_icb[{e} % {n}]";
-            }
-            if (System.Text.RegularExpressions.Regex.IsMatch(idx, @"^\d+$"))
-                return n == 1 ? "_icb[0]" : $"_icb[({idx}) % {n}]";
-            return null;
+            if (n == 1) return "_icb[0]";
+            string index = CbIndex(o, o.Row);
+            return o.Relative.HasValue ? $"_icb[abs({index}) % {n}]" : $"_icb[({index}) % {n}]";
         }
 
         /// <summary>
@@ -2769,37 +2733,11 @@ namespace ShaderRipper.Emit
         /// </summary>
         private string CbIndex(Operand o, int fallback)
         {
-            string raw = o.IndexRaw;
-            if (string.IsNullOrEmpty(raw)) return fallback.ToString(CultureInfo.InvariantCulture);
-            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int k))
-                return k.ToString(CultureInfo.InvariantCulture);
-
-            var m = Regex.Match(raw, @"^(\w+)\.([xyzw])(?:\s*\+\s*(\d+))?$");
-            if (m.Success)
-            {
-                string off = m.Groups[3].Success ? " + " + m.Groups[3].Value : "";
-                return $"{IntLane(m.Groups[1].Value, m.Groups[2].Value[0])}{off}";
-            }
-            return fallback.ToString(CultureInfo.InvariantCulture);
-        }
-
-        /// <summary>
-        /// A register lane read as an integer, honouring the integer shadow.
-        ///
-        /// The row subscript of `cb1[r1.y + 25]` and the index of `icb[r0.w]` are
-        /// integers the register holds as bits.  When those bits live in an `int4`
-        /// companion the lane is named directly (`i1.y`); otherwise it has to be
-        /// reinterpreted, which is exact for a runtime value but is folded to 0 when
-        /// the value is a compile-time constant (see <see cref="_intRegs"/>).
-        /// </summary>
-        private string IntLane(string regText, char lane)
-        {
-            if (regText.Length > 1 && regText[0] == 'r' &&
-                int.TryParse(regText[1..], NumberStyles.Integer, CultureInfo.InvariantCulture,
-                             out int reg) &&
-                _intRegs.Contains(reg))
-                return $"i{reg}.{lane}";
-            return $"asint({regText}.{lane})";
+            if (o.Relative is not Operand.Address a)
+                return (o.Row >= 0 ? o.Row : fallback).ToString(CultureInfo.InvariantCulture);
+            string lane = a.Kind == RegKind.R && _intRegs.Contains(a.Register)
+                ? $"i{a.Register}.{a.Lane}" : $"asint({a.Symbol}.{a.Lane})";
+            return a.Offset == 0 ? lane : $"{lane} + {a.Offset}";
         }
 
         /// <summary>
@@ -3105,14 +3043,14 @@ namespace ShaderRipper.Emit
             // spell `0.5f.z`, which is not HLSL.
             if (o.Lit is { Length: <= 1 }) return o;
             string src = (o.Swizzle ?? ".xyzw")[1..];   // strip the leading dot
-            if (!System.Text.RegularExpressions.Regex.IsMatch(src, @"^[xyzw]{1,4}$")) return o;
+            if (src.Length is < 1 or > 4 || src.Any(c => c is not ('x' or 'y' or 'z' or 'w'))) return o;
             if (src.Length < 4) src = src.PadRight(4, src[^1]);
             var clone = new Operand
             {
                 Kind = o.Kind, Index = o.Index, Row = o.Row, Special = o.Special,
                 Swizzle = "." + string.Concat(mask.Select(c => src["xyzw".IndexOf(c)])),
                 Negate = o.Negate, Abs = o.Abs, Lit = o.Lit, Raw = o.Raw,
-                IndexRaw = o.IndexRaw, LitBits = o.LitBits, IntLit = o.IntLit,
+                Relative = o.Relative, LitBits = o.LitBits, IntLit = o.IntLit,
             };
             return clone;
         }
@@ -3124,7 +3062,7 @@ namespace ShaderRipper.Emit
         {
             Kind = o.Kind, Index = o.Index, Row = o.Row, Special = o.Special,
             Swizzle = swizzle, Negate = o.Negate, Abs = o.Abs, Lit = o.Lit, Raw = o.Raw,
-            IndexRaw = o.IndexRaw, LitBits = o.LitBits, IntLit = o.IntLit,
+            Relative = o.Relative, LitBits = o.LitBits, IntLit = o.IntLit,
         };
 
         // DXBC conditions test the encoded bits. Floating-point truth tests can
@@ -4316,10 +4254,7 @@ namespace ShaderRipper.Emit
                 1 => 1, 3 or 4 => 3, 5 when !gradient => 3, 6 when gradient => 1,
                 8 => gradient ? 3 : 4, _ => 2,
             };
-            string e = Expr(RemapForMask(o, "xyzw"[..comps]));
-            if (e == null) return null;
-            var m = System.Text.RegularExpressions.Regex.Match(e, @"^(\w[\w.\[\]]*)\.([xyzw]+)$");
-            return m.Success ? $"({m.Groups[1].Value}).{m.Groups[2].Value}" : e;
+            return Expr(RemapForMask(o, "xyzw"[..comps]), groupBase: true);
         }
     }
 }

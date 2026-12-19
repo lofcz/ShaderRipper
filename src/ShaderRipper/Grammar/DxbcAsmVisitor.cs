@@ -171,6 +171,12 @@ public interface IDxbcAsmVisitor<Result> : IParseTreeVisitor<Result> {
 	/// <return>The visitor result.</return>
 	Result VisitLiteral([NotNull] DxbcAsmParser.LiteralContext context);
 	/// <summary>
+	/// Visit a parse tree produced by <see cref="DxbcAsmParser.doubleNumber"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitDoubleNumber([NotNull] DxbcAsmParser.DoubleNumberContext context);
+	/// <summary>
 	/// Visit a parse tree produced by <see cref="DxbcAsmParser.number"/>.
 	/// </summary>
 	/// <param name="context">The parse tree.</param>

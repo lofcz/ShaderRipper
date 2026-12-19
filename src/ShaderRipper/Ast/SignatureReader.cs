@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
+using System.Globalization;
 
 namespace ShaderRipper.Ast
 {
@@ -28,61 +28,57 @@ namespace ShaderRipper.Ast
     /// Reads the input and output signature tables that D3DDisassemble emits as
     /// leading comments.
     ///
-    /// They are the one part of the disassembly the grammar drops: it treats a
-    /// comment as a comment, and rightly so, but these tables are not commentary --
-    /// they carry the semantic name, index, declaration mask and register of every
-    /// stage input and output, which is what a shader that can be recompiled needs.
-    /// So they are read from the text, the way the main tool reads them, and hung on
-    /// the module beside the instruction tree.
+    /// Only parsed COMMENT tokens are eligible. The table's sparse masks
+    /// contain spaces between lanes, unlike ordinary DXBC swizzles.
     /// </summary>
     internal static class SignatureReader
     {
-        private static readonly Regex Row = new(
-            @"^([A-Za-z_][A-Za-z0-9_]*)\s+(\d+)\s+([xyzw]{1,4})\s+(\d+)\s+(\S+)\s+(\S+)\s*([xyzw\s]*)$",
-            RegexOptions.Compiled);
-
-        /// <summary>Fill <paramref name="m"/>'s signature lists; leaves them null when absent.</summary>
-        public static void Read(string asm, Module m)
+        public static void Read(IEnumerable<DxbcAsmParser.LineContext> lines, Module m)
         {
-            int section = 0;   // 0 none, 1 input, 2 output
-            foreach (string raw in asm.Replace("\r\n", "\n").Split('\n'))
+            List<SigEntry> section = null;
+            foreach (var line in lines)
             {
-                string s = raw.Trim();
-                if (!s.StartsWith("//", StringComparison.Ordinal)) continue;
-                s = s.Substring(2).Trim();
-
-                if (s.StartsWith("Input signature", StringComparison.OrdinalIgnoreCase))
+                if (line.content()?.COMMENT() is not { } comment) continue;
+                string[] fields = comment.GetText()[2..].Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length == 0) continue;
+                if (fields.Length == 2 && fields[1].TrimEnd(':').Equals("signature", StringComparison.OrdinalIgnoreCase))
                 {
-                    section = 1;
-                    m.InputSig ??= new List<SigEntry>();
+                    section = fields[0].ToLowerInvariant() switch
+                    {
+                        "input" => m.InputSig ??= new List<SigEntry>(),
+                        "output" => m.OutputSig ??= new List<SigEntry>(),
+                        _ => null
+                    };
                     continue;
                 }
-                if (s.StartsWith("Output signature", StringComparison.OrdinalIgnoreCase))
-                {
-                    section = 2;
-                    m.OutputSig ??= new List<SigEntry>();
-                    continue;
-                }
-                if (section == 0) continue;
-                if (s.Length == 0 || s.StartsWith("Name") || s.StartsWith("-"))
-                    continue;
-
-                var mm = Row.Match(s);
-                if (!mm.Success) { section = 0; continue; }
-
-                var e = new SigEntry
-                {
-                    Name = mm.Groups[1].Value,
-                    Index = int.Parse(mm.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture),
-                    Mask = mm.Groups[3].Value,
-                    Register = int.Parse(mm.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture),
-                    SysValue = mm.Groups[5].Value,
-                    Format = mm.Groups[6].Value,
-                    Used = mm.Groups[7].Value.Trim(),
-                };
-                if (section == 1) m.InputSig.Add(e);
-                else m.OutputSig.Add(e);
+                if (section == null || fields[0] == "Name" || fields[0][0] == '-') continue;
+                if (ParseRow(fields) is { } entry) section.Add(entry);
+                else section = null;
             }
+        }
+
+        private static SigEntry ParseRow(string[] fields)
+        {
+            static bool Integer(string token, out int n) =>
+                int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out n);
+            int i = 2;
+            string Mask()
+            {
+                string result = "";
+                while (i < fields.Length && fields[i].All(c => c is 'x' or 'y' or 'z' or 'w'))
+                    result += fields[i++];
+                return result;
+            }
+
+            if (fields.Length < 6 || !Integer(fields[1], out int index)) return null;
+            string mask = Mask();
+            if (mask.Length is 0 or > 4 || i + 3 > fields.Length || !Integer(fields[i++], out int register)) return null;
+            var entry = new SigEntry
+            {
+                Name = fields[0], Index = index, Mask = mask, Register = register,
+                SysValue = fields[i++], Format = fields[i++], Used = Mask()
+            };
+            return i == fields.Length && entry.Used.Length <= 4 ? entry : null;
         }
     }
 }

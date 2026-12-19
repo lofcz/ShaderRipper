@@ -168,6 +168,11 @@ indexExpr
 
 literal
     : LIT LPAREN number (COMMA number)* RPAREN
+    | DOUBLE_LIT LPAREN doubleNumber (COMMA doubleNumber)? RPAREN
+    ;
+
+doubleNumber
+    : MINUS? (NUMBER | LONG_NUMBER)
     ;
 
 number
@@ -246,6 +251,8 @@ REG_ONAME : 'oDepth' | 'oMask' ;
 // The literal-immediate introducer.  A bare `l` is only ever this: any longer
 // identifier lexes as IDENT, since ANTLR takes the longest match first.
 LIT : 'l' ;
+DOUBLE_LIT : 'd' ;
+LONG_NUMBER : [0-9]+ ('.' [0-9]*)? ([eE] [+-]? [0-9]+)? [lL] ;
 
 NULL : 'null' ;
 

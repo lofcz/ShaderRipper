@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Antlr4.Runtime;
 using Antlr4.Runtime.Atn;
 using Antlr4.Runtime.Tree;
@@ -75,15 +74,14 @@ namespace ShaderRipper.Ast
         public string Special;
 
         /// <summary>
-        /// The bracket expression exactly as written, when the register has one:
-        /// `3` for <c>x0[3]</c>, `r2.z + 0` for <c>x0[r2.z + 0]</c>.  A constant
-        /// index also lands in <see cref="Row"/>; this keeps the dynamic form.
-        ///
+        /// A relative address such as r2.z + 3. Constant indices live in <see cref="Row"/>.
         /// An indexable temp is an ARRAY, so dropping the expression writes every
         /// element into element 0 -- a 25-entry lookup table became one cell, which
         /// compiles and reads garbage.
         /// </summary>
-        public string IndexRaw;
+        public readonly record struct Address(RegKind Kind, int Register, string Symbol, char Lane, int Offset);
+        public Address? Relative;
+        public bool Indexed => Relative.HasValue || Row >= 0;
     }
 
     internal sealed class Instruction
@@ -196,7 +194,7 @@ namespace ShaderRipper.Ast
 
         public static Module Read(string asm)
         {
-            var m = new Module { Source = NormalizeDoubleLiterals(asm ?? "") };
+            var m = new Module { Source = asm ?? "" };
             if (string.IsNullOrWhiteSpace(asm)) return m;
 
             var root = Parse(m);
@@ -222,33 +220,8 @@ namespace ShaderRipper.Ast
                 if (ins != null) m.ReadInstruction(ins);
             }
 
-            SignatureReader.Read(m.Source, m);
+            SignatureReader.Read(root.line(), m);
             return m;
-        }
-
-        private static string NormalizeDoubleLiterals(string asm)
-        {
-            if (!asm.Contains("d(", StringComparison.Ordinal)) return asm;
-
-            // Route d(...) through the existing literal grammar as pairs of raw words.
-            return Regex.Replace(asm, @"//[^\r\n]*|\bd\(([^()\r\n]+)\)", match =>
-            {
-                if (!match.Groups[1].Success) return match.Value;
-                var parts = match.Groups[1].Value.Split(',');
-                if (parts.Length is < 1 or > 2) return match.Value;
-                var words = new List<string>(parts.Length * 2);
-                foreach (string part in parts)
-                {
-                    string value = part.Trim().TrimEnd('l', 'L');
-                    if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
-                        return match.Value;
-                    ulong bits = unchecked((ulong)BitConverter.DoubleToInt64Bits(number));
-                    words.Add($"0x{(uint)bits:X8}");
-                    words.Add($"0x{bits >> 32:X8}");
-                }
-                if (parts.Length == 1) words.AddRange(words.ToArray());
-                return "l(" + string.Join(", ", words) + ")";
-            });
         }
 
         // ---------------------------------------------------------------- parse
@@ -545,6 +518,26 @@ namespace ShaderRipper.Ast
             if (lit != null)
             {
                 o.Kind = RegKind.Literal;
+                if (lit.DOUBLE_LIT() != null)
+                {
+                    // A double occupies two little-endian lanes. A scalar immediate
+                    // supplies both pairs of a four-word DXBC register.
+                    var values = lit.doubleNumber();
+                    o.LitBits = new uint[4];
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        var value = values[i];
+                        string magnitude = value.LONG_NUMBER()?.GetText()[..^1] ?? value.NUMBER()?.GetText();
+                        if (!double.TryParse(magnitude, NumberStyles.Float, CultureInfo.InvariantCulture, out double n))
+                            throw new FormatException("Invalid DXBC double immediate.");
+                        ulong bits = BitConverter.DoubleToUInt64Bits(value.MINUS() == null ? n : -n);
+                        o.LitBits[2*i] = unchecked((uint)bits);
+                        o.LitBits[2*i+1] = (uint)(bits >> 32);
+                    }
+                    if (values.Length == 1) Array.Copy(o.LitBits, 0, o.LitBits, 2, 2);
+                    o.Lit = Array.ConvertAll(o.LitBits, BitConverter.UInt32BitsToSingle);
+                    return o;
+                }
                 var numbers = lit.number();
                 o.Lit = new float[numbers.Length];
                 o.LitBits = new uint[numbers.Length];
@@ -570,14 +563,20 @@ namespace ShaderRipper.Ast
                 return o;
             }
             string text = token.GetText();
-            o.Kind = KindOf(text);
+            o.Kind = KindOf(token.Start.Type);
             o.Index = IndexOf(text);
             if (o.Kind == RegKind.OSpecial || o.Kind == RegKind.VSv) o.Special = text;
             o.Swizzle = reg.SWIZZLE()?.GetText();
             var idx = reg.indexExpr();
             if (idx != null)
             {
-                o.IndexRaw = idx.GetText();
+                if (idx.register() is { } address)
+                {
+                    string symbol = address.regToken().GetText();
+                    char lane = address.SWIZZLE()?.GetText()[1] ?? 'x';
+                    o.Relative = new Operand.Address(KindOf(address.regToken().Start.Type), IndexOf(symbol), symbol, lane,
+                        idx.number() is { } offset ? Number(offset) : 0);
+                }
                 // A register inside the brackets means a RUNTIME row index
                 // (`cb1[r1.x + 25]`); the trailing `+ 25` is a direct child of
                 // `indexExpr`, so reading `number()` alone would take 25 as a
@@ -634,31 +633,23 @@ namespace ShaderRipper.Ast
             return float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : 0f;
         }
 
-        private static RegKind KindOf(string tokenText)
+        private static RegKind KindOf(int type) => type switch
         {
-            // The named output registers are checked first: `oDepth` would
-            // otherwise read as `o` with a non-numeric index and collapse to `o0`.
-            if (tokenText is "oDepth" or "oMask") return RegKind.OSpecial;
-            if (tokenText.StartsWith("vThread", StringComparison.Ordinal) ||
-                tokenText.StartsWith("vGroup", StringComparison.Ordinal) ||
-                tokenText.StartsWith("vDispatch", StringComparison.Ordinal))
-                return RegKind.VSv;
-            if (tokenText.StartsWith("cb", StringComparison.Ordinal)) return RegKind.Cb;
-            if (tokenText.StartsWith("icb", StringComparison.Ordinal)) return RegKind.Icb;
-            return char.ToLowerInvariant(tokenText[0]) switch
-            {
-                'r' => RegKind.R,
-                'v' => RegKind.V,
-                'o' => RegKind.O,
-                't' => RegKind.T,
-                's' => RegKind.S,
-                'u' => RegKind.U,
-                'x' => RegKind.X,
-                'a' => RegKind.A,
-                'g' => RegKind.G,
-                'm' => RegKind.M,
-                _ => RegKind.R,
-            };
-        }
+            DxbcAsmLexer.REG_CB => RegKind.Cb,
+            DxbcAsmLexer.REG_ICB => RegKind.Icb,
+            DxbcAsmLexer.REG_R => RegKind.R,
+            DxbcAsmLexer.REG_V or DxbcAsmLexer.REG_V_INDEXED => RegKind.V,
+            DxbcAsmLexer.REG_V_SYSTEM => RegKind.VSv,
+            DxbcAsmLexer.REG_O => RegKind.O,
+            DxbcAsmLexer.REG_ONAME => RegKind.OSpecial,
+            DxbcAsmLexer.REG_T => RegKind.T,
+            DxbcAsmLexer.REG_S => RegKind.S,
+            DxbcAsmLexer.REG_U => RegKind.U,
+            DxbcAsmLexer.REG_X => RegKind.X,
+            DxbcAsmLexer.REG_A => RegKind.A,
+            DxbcAsmLexer.REG_G => RegKind.G,
+            DxbcAsmLexer.REG_M => RegKind.M,
+            _ => RegKind.Null
+        };
     }
 }
